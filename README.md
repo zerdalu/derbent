@@ -54,12 +54,14 @@ pnpm run cf-typegen
 Apply the D1 schema migrations locally:
 
 ```bash
-npx wrangler d1 migrations apply db-derbent --local
+pnpm exec cf d1 migrations apply db-derbent --local
 ```
 
 ### 3. Environment Configuration
 
-Local `.dev.vars` secrets are kept outside the repository and loaded via Vite's `envDir` from `${XDG_CONFIG_HOME:-~/.config}/gib-secrets/derbent/.dev.vars` (for production, configure secrets with `pnpm exec cf workers secrets update`):
+Non-secret environment bindings (`APP_ENV`, `LOG_LEVEL`, `BASE_URL`, `COOKIE_DOMAIN`) switch automatically between development and production via `mode` in `cloudflare.config.ts` (`cf dev` runs in `"development"` mode; `cf build` / `cf deploy` run in `"production"` mode).
+
+Local `.dev.vars` secrets (`bindings.secret()` entries) are kept outside the repository and loaded via Vite's `envDir` from `${XDG_CONFIG_HOME:-~/.config}/gib-secrets/derbent/.dev.vars` (for production, configure secrets with `pnpm exec cf workers secrets update`):
 
 ```bash
 SECRETS_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/gib-secrets/derbent"
@@ -69,16 +71,10 @@ touch "$SECRETS_DIR/.dev.vars"
 chmod 600 "$SECRETS_DIR/.dev.vars"
 ```
 
-Add your local values to `$SECRETS_DIR/.dev.vars`:
+Add your local secrets to `$SECRETS_DIR/.dev.vars`:
 
 ```env
-APP_ENV=development
-LOG_LEVEL=debug
-APP_NAME=Derbent
-COOKIE_DOMAIN=localhost
-BASE_URL=http://localhost:7777
 RESEND_API_KEY=re_your_api_key_here
-RESEND_DOMAIN=your-verified-domain.com
 GITHUB_CLIENT_ID=your_github_client_id
 GITHUB_CLIENT_SECRET=your_github_client_secret
 GOOGLE_CLIENT_ID=your_google_client_id
@@ -106,10 +102,11 @@ Run locally on port `7777` (configured in `vite.config.ts`):
 pnpm run dev
 ```
 
-Typecheck, build, lint, and format check:
+Typecheck, build, test, lint, and format check:
 
 ```bash
 pnpm run build
+pnpm run test
 pnpm run lint
 pnpm run fmt:check
 ```

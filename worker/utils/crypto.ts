@@ -235,7 +235,7 @@ export async function encryptKV(plainText: string, secretKey: string): Promise<s
 }
 
 export async function decryptKV(encryptedJson: string, secretKey: string): Promise<string> {
-  return decryptAesGcmJson(encryptedJson, KV_CONFIG_KEY_PURPOSE ? secretKey : secretKey, KV_CONFIG_KEY_PURPOSE);
+  return decryptAesGcmJson(encryptedJson, secretKey, KV_CONFIG_KEY_PURPOSE);
 }
 
 export async function encryptSecret(plainText: string, secretKey: string): Promise<string> {

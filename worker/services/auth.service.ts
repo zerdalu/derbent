@@ -295,14 +295,14 @@ export class AuthService {
 
     // If an unverified password registration existed for this email, clear the untrusted password hash
     if (user.email_verified === 0) {
-      await this.userRepo.updatePassword(user.id, `OAUTH:${provider.toUpperCase()}`);
+      const newVersion = await this.userRepo.updatePassword(user.id, `OAUTH:${provider.toUpperCase()}`);
       await this.userRepo.markEmailVerified(user.id);
       if (user.app === "sso") {
         await this.userRepo.deleteUnverifiedByEmail(normalizedEmail, user.id);
       } else {
         await this.userRepo.deleteUnverifiedSsoByEmail(normalizedEmail);
       }
-      await this.userTokenVersionRepo.setUserVersion(user.id, user.token_version + 1);
+      await this.userTokenVersionRepo.setUserVersion(user.id, newVersion);
       const refreshedUser = await this.userRepo.findById(user.id);
       if (!refreshedUser) {
         throw new AppError("Failed to sync user", 500);
@@ -492,8 +492,8 @@ export class AuthService {
     await assertNoVerifiedAccountConflict(this.userRepo, user);
 
     if (tokenData.pendingPhash) {
-      await this.userRepo.updatePassword(user.id, tokenData.pendingPhash);
-      await this.userTokenVersionRepo.setUserVersion(user.id, user.token_version + 1);
+      const newVersion = await this.userRepo.updatePassword(user.id, tokenData.pendingPhash);
+      await this.userTokenVersionRepo.setUserVersion(user.id, newVersion);
     }
 
     await this.userRepo.markEmailVerified(user.id);

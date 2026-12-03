@@ -141,7 +141,7 @@ export class OAuthHandler {
       return c.redirect(`/login?${qs}`);
     }
 
-    if (!config.GITHUB_CLIENT_ID) {
+    if (!config.GITHUB_CLIENT_ID || !config.GITHUB_CLIENT_SECRET) {
       const qs = new URLSearchParams({
         app_id: resolved.appId,
         redirect: resolved.redirect,
@@ -304,7 +304,7 @@ export class OAuthHandler {
       return c.redirect(`/login?${qs}`);
     }
 
-    if (!config.GOOGLE_CLIENT_ID) {
+    if (!config.GOOGLE_CLIENT_ID || !config.GOOGLE_CLIENT_SECRET) {
       const qs = new URLSearchParams({
         app_id: resolved.appId,
         redirect: resolved.redirect,

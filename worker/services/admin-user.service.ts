@@ -150,8 +150,8 @@ export class AdminUserService {
     }
 
     const phash = await hashPassword(newPassword, this.hashIterations);
-    await this.userRepo.updatePassword(userId, phash);
-    await this.userTokenVersionRepo.setUserVersion(userId, user.token_version + 1);
+    const newVersion = await this.userRepo.updatePassword(userId, phash);
+    await this.userTokenVersionRepo.setUserVersion(userId, newVersion);
 
     await this.auditLogRepo.log({
       action: "admin_force_password_reset",

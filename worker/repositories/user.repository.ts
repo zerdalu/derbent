@@ -117,13 +117,18 @@ export class UserRepository {
       .run();
   }
 
-  async updatePassword(userId: string, phash: string): Promise<void> {
-    await this.db
+  async updatePassword(userId: string, phash: string): Promise<number> {
+    const result = await this.db
       .prepare(
-        "UPDATE users SET phash = ?, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        "UPDATE users SET phash = ?, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING token_version",
       )
       .bind(phash, userId)
-      .run();
+      .first<{ token_version: number }>();
+
+    if (!result) {
+      throw new Error("User not found during password update");
+    }
+    return result.token_version;
   }
 
   async updatePasswordHash(userId: string, phash: string): Promise<void> {
