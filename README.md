@@ -31,7 +31,8 @@ Consuming App Worker ──► Cloudflare Cache API
 - `worker/` — Cloudflare Worker (`DerbentWorker extends WorkerEntrypoint`), Hono API handlers, services, repositories, and middleware
 - `src/` — React 19 SPA pages, History-API router, API client, QR generator, and theme state
 - `ui/` — Base UI + Tailwind CSS v4 design system primitives
-- `migrations/` — D1 SQL schema migrations (`0001_init.sql`, `0002_atomic_auth_state.sql`)
+- `migrations/` — D1 SQL schema migrations (`0001_init.sql`)
+- `db/` — Database reset and seed SQL scripts (`reset.sql`, `seed-apps.sql`)
 
 ---
 
@@ -51,10 +52,10 @@ Update `cloudflare.config.ts` with your D1 database, KV namespace, Queue (`derbe
 pnpm run cf-typegen
 ```
 
-Apply the D1 schema migrations locally:
+Apply the D1 schema migrations locally (using the D1 database UUID from `cloudflare.config.ts`):
 
 ```bash
-pnpm exec cf d1 migrations apply db-derbent --local
+pnpm exec cf d1 migrations apply d9333fd0-9027-4adf-9dc3-e63cbf92b8d1 --local
 ```
 
 ### 3. Environment Configuration
