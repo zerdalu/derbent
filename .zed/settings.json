@@ -5,6 +5,7 @@
     "enabled": true
   },
   "hidden_files": ["node_modules", ".wrangler", ".cloudflare", "pnpm-lock.yaml", "dist"],
+  "private_files": ["**/.env*", "**/.dev.vars*", "**/*.pem", "**/*.key", "**/*.cert", "**/*.crt", "**/secrets.yml"],
   "lsp": {
     "oxlint": {
       "initialization_options": {

@@ -59,7 +59,17 @@ npx wrangler d1 migrations apply db-derbent --local
 
 ### 3. Environment Configuration
 
-Create a `.dev.vars` file for local development (for production, configure secrets with `cf` / `wrangler secret`):
+Local `.dev.vars` secrets are kept outside the repository and loaded via Vite's `envDir` from `${XDG_CONFIG_HOME:-~/.config}/gib-secrets/derbent/.dev.vars` (for production, configure secrets with `pnpm exec cf workers secrets update`):
+
+```bash
+SECRETS_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/gib-secrets/derbent"
+mkdir -p "$SECRETS_DIR"
+chmod 700 "${XDG_CONFIG_HOME:-$HOME/.config}/gib-secrets" "$SECRETS_DIR"
+touch "$SECRETS_DIR/.dev.vars"
+chmod 600 "$SECRETS_DIR/.dev.vars"
+```
+
+Add your local values to `$SECRETS_DIR/.dev.vars`:
 
 ```env
 APP_ENV=development
