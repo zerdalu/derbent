@@ -185,7 +185,7 @@ function createTestEnv(overrides: Partial<CloudflareBindings> = {}): CloudflareB
     PBKDF2_ITERATIONS: "100000",
     AUDIT_LOG_RETENTION_DAYS: "30",
     COOKIE_DOMAIN: "localhost",
-    RESEND_DOMAIN: "destek.zerdalu.com",
+    RESEND_DOMAIN: "mail.zerdalu.com",
     RESEND_API_KEY: "",
     DERBENT_API_KEY: "test-master-key",
     GITHUB_CLIENT_ID: "",

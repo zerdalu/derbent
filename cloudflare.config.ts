@@ -41,7 +41,7 @@ export default defineConfig(({ mode }) => {
         PBKDF2_ITERATIONS: bindings.text("100000"),
         AUDIT_LOG_RETENTION_DAYS: bindings.text("30"),
         COOKIE_DOMAIN: bindings.text(isDev ? "localhost" : ".zerdalu.com"),
-        RESEND_DOMAIN: bindings.text("destek.zerdalu.com"),
+        RESEND_DOMAIN: bindings.text("mail.zerdalu.com"),
         RESEND_API_KEY: bindings.secret(),
         DERBENT_API_KEY: bindings.secret(),
         GITHUB_CLIENT_ID: bindings.secret(),
