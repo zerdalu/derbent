@@ -329,7 +329,7 @@ function createMockExecutionContext(): ExecutionContext {
     waitUntil: (): void => undefined,
     passThroughOnException: (): void => undefined,
     props: {},
-  };
+  } as unknown as ExecutionContext;
 }
 
 function createTestEnv(overrides: Partial<CloudflareBindings> = {}): CloudflareBindings {

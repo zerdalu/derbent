@@ -62,7 +62,7 @@ pnpm exec cf d1 migrations apply d9333fd0-9027-4adf-9dc3-e63cbf92b8d1 --local
 
 Non-secret environment bindings (`APP_ENV`, `LOG_LEVEL`, `BASE_URL`, `COOKIE_DOMAIN`) switch automatically between development and production via `mode` in `cloudflare.config.ts` (`cf dev` runs in `"development"` mode; `cf build` / `cf deploy` run in `"production"` mode).
 
-Local `.dev.vars` secrets (`bindings.secret()` entries) are kept outside the repository and loaded via Vite's `envDir` from `${XDG_CONFIG_HOME:-~/.config}/gib-secrets/derbent/.dev.vars` (for production, configure secrets with `pnpm exec cf workers secrets update`):
+Local `.dev.vars` secrets (`bindings.secret()` entries) are kept outside the repository and loaded via Vite's `envDir` from `${XDG_CONFIG_HOME:-~/.config}/gib-secrets/derbent/.dev.vars` (for production, see [Production Secrets & Key Rotation](#5-production-secrets--key-rotation)):
 
 ```bash
 SECRETS_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/gib-secrets/derbent"
@@ -120,6 +120,85 @@ Deploy:
 ```bash
 pnpm run deploy
 ```
+
+### 5. Production Secrets & Key Rotation
+
+Production secrets are managed with the Cloudflare CLI (`cf workers secrets`). Secrets persist across `pnpm run deploy`, so they only need to be set once and whenever they are rotated.
+
+| Secret                   | Purpose                                                                                    | Safe to rotate anytime?                                   |
+| ------------------------ | ------------------------------------------------------------------------------------------ | --------------------------------------------------------- |
+| `DERBENT_API_KEY`        | Bearer authentication for `/api/admin/*` (Service Binding calls from the dashboard Worker) | Yes — update the dashboard Worker's copy at the same time |
+| `DERBENT_ENCRYPTION_KEY` | HKDF-SHA256 → AES-256-GCM encryption of TOTP secrets, secret settings, and KV config cache | Only with a key ring if encrypted data already exists     |
+
+> [!WARNING]
+> Replacing `DERBENT_ENCRYPTION_KEY` outright makes existing encrypted TOTP secrets and secret settings undecryptable (2FA users would be locked out). Always run step 1 first.
+
+#### Step 1: Check for existing encrypted data
+
+```bash
+pnpm exec cf d1 query d9333fd0-9027-4adf-9dc3-e63cbf92b8d1 \
+  --sql "SELECT COUNT(*) AS totp FROM users WHERE two_factor_secret IS NOT NULL; SELECT COUNT(*) AS secrets FROM settings WHERE is_secret = 1 AND value IS NOT NULL"
+```
+
+- **Both counts are `0`:** set `DERBENT_ENCRYPTION_KEY` to the new key alone.
+- **Either count is non-zero:** set `DERBENT_ENCRYPTION_KEY` to a key ring `NEW_KEY,OLD_KEY`. New writes encrypt with the first key; reads try each key in order. Records written before the API/encryption key split were encrypted with the previous `DERBENT_API_KEY`, so use that value as `OLD_KEY` for them.
+
+The encrypted KV config cache (`derbent_config_cache`) needs no action: if it cannot be decrypted with the new key, it is rebuilt from D1 automatically.
+
+#### Step 2: Generate and upload new secrets
+
+Write the secrets to a private temporary file so values never appear in shell history or the process list, then apply both in a single Worker version with `bulk-edit`:
+
+```bash
+NEW_API_KEY="$(openssl rand -hex 32)"
+NEW_ENC_KEY="$(openssl rand -hex 32)"
+# Key ring only if step 1 found encrypted data: NEW_ENC_KEY="$NEW_ENC_KEY,<old key>"
+
+SECRETS_FILE="$(mktemp)"
+chmod 600 "$SECRETS_FILE"
+cat > "$SECRETS_FILE" <<EOF
+{
+  "DERBENT_API_KEY":        { "type": "secret_text", "text": "$NEW_API_KEY" },
+  "DERBENT_ENCRYPTION_KEY": { "type": "secret_text", "text": "$NEW_ENC_KEY" }
+}
+EOF
+
+pnpm exec cf workers secrets bulk-edit --worker derbent --secrets @"$SECRETS_FILE" --dry-run   # preview (values redacted)
+pnpm exec cf workers secrets bulk-edit --worker derbent --secrets @"$SECRETS_FILE"
+```
+
+Keep `$NEW_API_KEY` available for step 3, then remove the file and verify:
+
+```bash
+shred -u "$SECRETS_FILE"
+pnpm exec cf workers secrets list --worker derbent
+```
+
+To change a single secret, use `pnpm exec cf workers secrets update <NAME> --worker derbent --type secret_text --text "<value>"` (note that `--text` exposes the value on the command line).
+
+#### Step 3: Update the Admin Dashboard Worker
+
+Immediately set the dashboard Worker's `DERBENT_API_KEY` to the same `$NEW_API_KEY`, otherwise its `/api/admin/*` calls will return `401` (and be recorded as `admin_auth_failed` audit events):
+
+```bash
+pnpm exec cf workers secrets update DERBENT_API_KEY --worker <dashboard-worker-name> --type secret_text --text "$NEW_API_KEY"
+unset NEW_API_KEY NEW_ENC_KEY
+```
+
+#### Step 4: Apply migrations and deploy
+
+```bash
+pnpm exec cf d1 migrations apply d9333fd0-9027-4adf-9dc3-e63cbf92b8d1   # remote (omit --local)
+pnpm run deploy
+```
+
+#### Step 5: Update local development secrets
+
+Generate separate local values (never reuse production secrets) in `${XDG_CONFIG_HOME:-~/.config}/gib-secrets/derbent/.dev.vars`.
+
+#### Retiring an old encryption key
+
+If you used a key ring, keep `OLD_KEY` until every record encrypted with it has been re-encrypted. Records are re-encrypted with the primary key only when they are rewritten (a user re-enrolls 2FA, or an admin re-saves secret settings via `PATCH /api/admin/settings`). Once step 1 shows no remaining data that depends on the old key, re-run step 2 with the single new key.
 
 ---
 
