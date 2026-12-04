@@ -1,19 +1,100 @@
 import type { AppRecord } from "@worker/types/models";
+import * as v from "valibot";
+
+const APPS_KV_CACHE_KEY = "derbent_apps_cache";
+const APPS_KV_CACHE_TTL_SECONDS = 86400;
+const ISOLATE_APPS_CACHE_TTL_MS = 5000;
+
+const BinaryFlagSchema = v.union([v.literal(0), v.literal(1)]);
+
+const AppRecordSchema = v.object({
+  id: v.string(),
+  name: v.string(),
+  description: v.nullable(v.string()),
+  icon: v.nullable(v.string()),
+  prod_url: v.string(),
+  dev_url: v.string(),
+  allow_signups: BinaryFlagSchema,
+  allow_logins: BinaryFlagSchema,
+  created_at: v.string(),
+  updated_at: v.string(),
+});
+
+const AppRecordListSchema = v.array(AppRecordSchema);
+
+let isolateAppsCache: { readonly apps: readonly AppRecord[]; readonly expiresAt: number } | null = null;
+
+export function clearAppsCache(): void {
+  isolateAppsCache = null;
+}
 
 export class AppRepository {
   private readonly db: D1Database;
+  private readonly kv: KVNamespace | undefined;
 
-  constructor(db: D1Database) {
+  constructor(db: D1Database, kv?: KVNamespace) {
     this.db = db;
+    this.kv = kv;
+  }
+
+  private async invalidateCache(): Promise<void> {
+    clearAppsCache();
+    if (this.kv) {
+      await this.kv.delete(APPS_KV_CACHE_KEY);
+    }
   }
 
   async findAll(): Promise<readonly AppRecord[]> {
+    const now = Date.now();
+    if (isolateAppsCache && isolateAppsCache.expiresAt > now) {
+      return isolateAppsCache.apps;
+    }
+
+    if (this.kv) {
+      const cachedRaw = await this.kv.get(APPS_KV_CACHE_KEY);
+      if (cachedRaw) {
+        try {
+          const parsedJson: unknown = JSON.parse(cachedRaw);
+          const validated = v.safeParse(AppRecordListSchema, parsedJson);
+          if (validated.success) {
+            isolateAppsCache = {
+              apps: validated.output,
+              expiresAt: Date.now() + ISOLATE_APPS_CACHE_TTL_MS,
+            };
+            return validated.output;
+          }
+        } catch {
+          // Fall through to D1 reload if cached JSON is malformed
+        }
+      }
+    }
+
     const { results } = await this.db.prepare("SELECT * FROM apps ORDER BY created_at ASC").all<AppRecord>();
-    return results || [];
+    const apps = results || [];
+
+    if (this.kv) {
+      try {
+        await this.kv.put(APPS_KV_CACHE_KEY, JSON.stringify(apps), {
+          expirationTtl: APPS_KV_CACHE_TTL_SECONDS,
+        });
+      } catch (error: unknown) {
+        if (error instanceof Error) {
+          console.error("[AppRepo] Failed to write apps cache to KV:", error.message);
+        }
+      }
+    }
+
+    isolateAppsCache = {
+      apps,
+      expiresAt: Date.now() + ISOLATE_APPS_CACHE_TTL_MS,
+    };
+
+    return apps;
   }
 
   async findById(id: string): Promise<AppRecord | null> {
-    return await this.db.prepare("SELECT * FROM apps WHERE id = ?").bind(id).first<AppRecord>();
+    const apps = await this.findAll();
+    return apps.find((app) => app.id === id) ?? null;
   }
 
   async create(app: Omit<AppRecord, "created_at" | "updated_at">): Promise<void> {
@@ -24,6 +105,7 @@ export class AppRepository {
       )
       .bind(app.id, app.name, app.description, app.icon, app.prod_url, app.dev_url, app.allow_signups, app.allow_logins)
       .run();
+    await this.invalidateCache();
   }
 
   async update(
@@ -69,6 +151,7 @@ export class AppRepository {
         .prepare(query)
         .bind(...params)
         .run();
+      await this.invalidateCache();
     }
 
     return this.findById(id);
@@ -76,5 +159,6 @@ export class AppRepository {
 
   async delete(id: string): Promise<void> {
     await this.db.prepare("DELETE FROM apps WHERE id = ?").bind(id).run();
+    await this.invalidateCache();
   }
 }

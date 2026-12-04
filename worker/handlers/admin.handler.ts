@@ -11,7 +11,7 @@ import {
 import type { ApiResponse } from "@shared/types/api-response";
 import { parsePositiveInt, validationError } from "@worker/handlers/http.utils";
 import type { HonoEnv } from "@worker/types/hono-env";
-import { handleApiError, readJsonBody } from "@worker/utils/runtime";
+import { getAdminActorInfo, handleApiError, readJsonBody } from "@worker/utils/runtime";
 import type { Context } from "hono";
 import * as v from "valibot";
 
@@ -42,13 +42,13 @@ export class AdminHandler {
       return c.json(response, 400);
     }
 
-    const masterKey = c.env.DERBENT_API_KEY;
+    const masterKey = c.env.DERBENT_ENCRYPTION_KEY;
     if (!masterKey) {
       const response: ApiResponse<never> = {
         success: false,
         error: {
           code: "INTERNAL_ERROR",
-          message: "Admin API master key (DERBENT_API_KEY) is not configured.",
+          message: "Encryption key (DERBENT_ENCRYPTION_KEY) is not configured.",
         },
       };
       return c.json(response, 500);
@@ -75,7 +75,7 @@ export class AdminHandler {
         return validationError(c, "COOKIE_DOMAIN cannot be set to localhost in production.");
       }
 
-      await c.get("adminService").updateSettings(result.output, masterKey);
+      await c.get("adminService").updateSettings(result.output, masterKey, getAdminActorInfo(c));
       const response: ApiResponse<{ readonly updated: boolean }> = {
         success: true,
         data: { updated: true },
@@ -155,16 +155,19 @@ export class AdminHandler {
         return validationError(c, result.issues[0]?.message ?? "Validation failed.");
       }
 
-      await c.get("adminService").createApp({
-        id: result.output.id,
-        name: result.output.name,
-        description: result.output.description ?? null,
-        icon: result.output.icon?.trim() ? result.output.icon.trim() : null,
-        prod_url: result.output.prod_url,
-        dev_url: result.output.dev_url,
-        allow_signups: result.output.allow_signups,
-        allow_logins: result.output.allow_logins,
-      });
+      await c.get("adminService").createApp(
+        {
+          id: result.output.id,
+          name: result.output.name,
+          description: result.output.description ?? null,
+          icon: result.output.icon?.trim() ? result.output.icon.trim() : null,
+          prod_url: result.output.prod_url,
+          dev_url: result.output.dev_url,
+          allow_signups: result.output.allow_signups,
+          allow_logins: result.output.allow_logins,
+        },
+        getAdminActorInfo(c),
+      );
 
       const response: ApiResponse<{ readonly id: string }> = {
         success: true,
@@ -189,7 +192,7 @@ export class AdminHandler {
         return validationError(c, result.issues[0]?.message ?? "Validation failed.");
       }
 
-      const app = await c.get("adminService").updateApp(id, result.output);
+      const app = await c.get("adminService").updateApp(id, result.output, getAdminActorInfo(c));
       const response: ApiResponse<AdminAppView> = {
         success: true,
         data: app,
@@ -207,7 +210,7 @@ export class AdminHandler {
     }
 
     try {
-      await c.get("adminService").deleteApp(id);
+      await c.get("adminService").deleteApp(id, getAdminActorInfo(c));
       const response: ApiResponse<{ readonly deleted: boolean }> = {
         success: true,
         data: { deleted: true },

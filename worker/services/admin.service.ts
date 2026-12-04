@@ -11,12 +11,13 @@ import type {
 import type { AppRepository } from "@worker/repositories/app.repository";
 import type { AuditLogRepository } from "@worker/repositories/audit-log.repository";
 import type { SettingsRepository } from "@worker/repositories/settings.repository";
+import type { TokenRepository } from "@worker/repositories/token.repository";
 import type { UserTokenVersionRepository } from "@worker/repositories/user-token-version.repository";
 import type { UserRepository } from "@worker/repositories/user.repository";
 import { AdminSettingsService } from "@worker/services/admin-settings.service";
 import { AdminUserService } from "@worker/services/admin-user.service";
 import { AppError } from "@worker/types/errors";
-import type { AppRecord, DerbentConfig } from "@worker/types/models";
+import type { AdminActorContext, AppRecord, DerbentConfig } from "@worker/types/models";
 
 function isUniqueConstraintError(error: unknown): boolean {
   return error instanceof Error && /unique constraint/i.test(error.message);
@@ -35,21 +36,29 @@ export class AdminService {
     userTokenVersionRepo: UserTokenVersionRepository,
     appRepo: AppRepository,
     settingsRepo: SettingsRepository,
+    tokenRepo: TokenRepository,
     hashIterations: number,
   ) {
     this.userRepo = userRepo;
     this.auditLogRepo = auditLogRepo;
     this.appRepo = appRepo;
     this.settingsService = new AdminSettingsService(settingsRepo, auditLogRepo);
-    this.userService = new AdminUserService(userRepo, auditLogRepo, userTokenVersionRepo, appRepo, hashIterations);
+    this.userService = new AdminUserService(
+      userRepo,
+      auditLogRepo,
+      userTokenVersionRepo,
+      appRepo,
+      tokenRepo,
+      hashIterations,
+    );
   }
 
   getSettings(effectiveConfig: DerbentConfig, useDynamicConfig = true): Promise<AdminSettingsMap> {
     return this.settingsService.getSettings(effectiveConfig, useDynamicConfig);
   }
 
-  updateSettings(updates: AdminUpdateSettingsInput, masterKey: string): Promise<void> {
-    return this.settingsService.updateSettings(updates, masterKey);
+  updateSettings(updates: AdminUpdateSettingsInput, masterKey: string, actor?: AdminActorContext): Promise<void> {
+    return this.settingsService.updateSettings(updates, masterKey, actor);
   }
 
   getUsers(page: number, limit: number, search?: string): Promise<PaginatedResult<AdminUserView>> {
@@ -60,28 +69,28 @@ export class AdminService {
     return this.userService.getUser(userId);
   }
 
-  updateUser(userId: string, data: AdminUpdateUserInput): Promise<AdminUserView> {
-    return this.userService.updateUser(userId, data);
+  updateUser(userId: string, data: AdminUpdateUserInput, actor?: AdminActorContext): Promise<AdminUserView> {
+    return this.userService.updateUser(userId, data, actor);
   }
 
-  forceResetPassword(userId: string, newPassword: string): Promise<void> {
-    return this.userService.forceResetPassword(userId, newPassword);
+  forceResetPassword(userId: string, newPassword: string, actor?: AdminActorContext): Promise<void> {
+    return this.userService.forceResetPassword(userId, newPassword, actor);
   }
 
-  disable2FA(userId: string): Promise<void> {
-    return this.userService.disable2FA(userId);
+  disable2FA(userId: string, actor?: AdminActorContext): Promise<void> {
+    return this.userService.disable2FA(userId, actor);
   }
 
-  deleteUser(userId: string): Promise<void> {
-    return this.userService.deleteUser(userId);
+  deleteUser(userId: string, actor?: AdminActorContext): Promise<void> {
+    return this.userService.deleteUser(userId, actor);
   }
 
-  revokeAllSessions(userId: string): Promise<void> {
-    return this.userService.revokeAllSessions(userId);
+  revokeAllSessions(userId: string, actor?: AdminActorContext): Promise<void> {
+    return this.userService.revokeAllSessions(userId, actor);
   }
 
-  setAccountLockStatus(userId: string, locked: boolean): Promise<void> {
-    return this.userService.setAccountLockStatus(userId, locked);
+  setAccountLockStatus(userId: string, locked: boolean, actor?: AdminActorContext): Promise<void> {
+    return this.userService.setAccountLockStatus(userId, locked, actor);
   }
 
   async getDashboardStats(): Promise<AdminStatsData> {
@@ -172,7 +181,7 @@ export class AdminService {
     return app;
   }
 
-  async createApp(data: Omit<AppRecord, "created_at" | "updated_at">): Promise<void> {
+  async createApp(data: Omit<AppRecord, "created_at" | "updated_at">, actor?: AdminActorContext): Promise<void> {
     const existing = await this.appRepo.findById(data.id);
     if (existing) {
       throw new AppError("An app with this ID already exists.", 409);
@@ -189,11 +198,13 @@ export class AdminService {
 
     await this.auditLogRepo.log({
       action: "admin_create_app",
+      ip: actor?.ip,
+      userAgent: actor?.userAgent,
       details: { appId: data.id, appName: data.name },
     });
   }
 
-  async updateApp(appId: string, data: AdminUpdateAppInput): Promise<AppRecord> {
+  async updateApp(appId: string, data: AdminUpdateAppInput, actor?: AdminActorContext): Promise<AppRecord> {
     const app = await this.appRepo.findById(appId);
     if (!app) {
       throw new AppError("App not found", 404);
@@ -216,13 +227,15 @@ export class AdminService {
 
     await this.auditLogRepo.log({
       action: "admin_update_app",
+      ip: actor?.ip,
+      userAgent: actor?.userAgent,
       details: { appId },
     });
 
     return updatedApp;
   }
 
-  async deleteApp(appId: string): Promise<void> {
+  async deleteApp(appId: string, actor?: AdminActorContext): Promise<void> {
     const app = await this.appRepo.findById(appId);
     if (!app) {
       throw new AppError("App not found", 404);
@@ -244,6 +257,8 @@ export class AdminService {
 
     await this.auditLogRepo.log({
       action: "admin_delete_app",
+      ip: actor?.ip,
+      userAgent: actor?.userAgent,
       details: { appId, appName: app.name },
     });
   }

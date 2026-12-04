@@ -59,7 +59,8 @@ export class AuthMagicLinkService {
       return;
     }
 
-    if (await this.tokenRepo.isMagicLinkOnCooldown(user.id)) {
+    const acquiredCooldown = await this.tokenRepo.tryAcquireMagicLinkCooldown(user.id, 60);
+    if (!acquiredCooldown) {
       return;
     }
 
@@ -68,9 +69,11 @@ export class AuthMagicLinkService {
 
     try {
       await this.emailService.sendMagicLinkEmail(user.email, token, appId, redirect);
-      await this.tokenRepo.setMagicLinkCooldown(user.id, 60);
     } catch (error: unknown) {
-      await this.tokenRepo.deleteMagicLinkToken(token);
+      await Promise.allSettled([
+        this.tokenRepo.releaseMagicLinkCooldown(user.id),
+        this.tokenRepo.deleteMagicLinkToken(token),
+      ]);
       throw error;
     }
   }

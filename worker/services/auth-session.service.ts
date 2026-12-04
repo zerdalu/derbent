@@ -70,7 +70,6 @@ export class AuthSessionService {
     };
 
     await this.sessionRepo.create(sessionId, session);
-    await this.userTokenVersionRepo.setUserVersion(user.id, user.token_version);
     return sessionId;
   }
 

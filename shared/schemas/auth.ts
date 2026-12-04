@@ -101,7 +101,6 @@ export const VerifyMagicLinkInputSchema = v.object({
 export type VerifyMagicLinkInput = v.InferOutput<typeof VerifyMagicLinkInputSchema>;
 
 export const TwoFactorVerifyInputSchema = v.object({
-  token: v.pipe(v.string("Session token is required."), v.minLength(1, "Session token is required.")),
   code: TotpCodeSchema,
   appId: AppIdFieldSchema,
   redirect: RedirectFieldSchema,
@@ -191,7 +190,6 @@ export const LoginResultDataSchema = v.variant("status", [
   v.object({
     status: v.literal("requires_2fa"),
     appId: v.string(),
-    twoFactorToken: v.string(),
     redirect: v.string(),
   }),
   v.object({

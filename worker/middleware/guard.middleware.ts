@@ -1,9 +1,9 @@
 import type { ApiResponse } from "@shared/types/api-response";
+import { AuditLogRepository } from "@worker/repositories/audit-log.repository";
 import type { HonoEnv } from "@worker/types/hono-env";
 import { constantTimeEqual } from "@worker/utils/crypto";
+import { getAdminActorInfo } from "@worker/utils/runtime";
 import type { MiddlewareHandler } from "hono";
-
-const ADMIN_AUTH_BLOCK_TTL_SECONDS = 60;
 
 export const rateLimit = (): MiddlewareHandler<HonoEnv> => {
   return async (c, next) => {
@@ -42,30 +42,25 @@ export const adminAuth = (): MiddlewareHandler<HonoEnv> => {
       return c.json(errorResponse, 500);
     }
 
-    const ip = c.req.header("cf-connecting-ip") || "global";
-    const blockKey = `admin_auth_blocked:${ip}`;
-    const isBlocked = (await c.env.KV.get(blockKey)) !== null;
-
-    if (isBlocked) {
-      c.get("logger").warn(`[ADMIN API] Blocked rate-limited IP: ${ip}`);
-      const rateLimited: ApiResponse<never> = {
-        success: false,
-        error: {
-          code: "TOO_MANY_REQUESTS",
-          message: "Too many failed authentication attempts. Please wait a minute and try again.",
-        },
-      };
-      return c.json(rateLimited, 429);
-    }
-
     const authHeader = c.req.header("Authorization");
     const isAuthorized = Boolean(authHeader) && (await constantTimeEqual(authHeader ?? "", `Bearer ${secret}`));
 
     if (!isAuthorized) {
-      const { success } = await c.env.AUTH_LIMITER.limit({ key: `admin_auth_fail:${ip}` });
+      const actor = getAdminActorInfo(c);
+      const auditLogRepo = new AuditLogRepository(c.env.DB);
+      await auditLogRepo.log({
+        action: "admin_auth_failed",
+        ip: actor.ip,
+        userAgent: actor.userAgent,
+        details: {
+          method: c.req.method,
+          path: c.req.path,
+        },
+      });
+
+      const { success } = await c.env.AUTH_LIMITER.limit({ key: `admin_auth_fail:${actor.ip}` });
       if (!success) {
-        await c.env.KV.put(blockKey, "1", { expirationTtl: ADMIN_AUTH_BLOCK_TTL_SECONDS });
-        c.get("logger").warn(`[ADMIN API] Failed auth rate limit exceeded for IP: ${ip}`);
+        c.get("logger").warn(`[ADMIN API] Failed auth rate limit exceeded for caller: ${actor.ip}`);
         const rateLimited: ApiResponse<never> = {
           success: false,
           error: {

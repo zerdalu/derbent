@@ -5,10 +5,11 @@ import {
   type SuccessMessageData,
 } from "@shared/schemas/auth";
 import type { ApiResponse } from "@shared/types/api-response";
+import { TWO_FACTOR_CHALLENGE_COOKIE } from "@worker/handlers/auth-two-factor.handler";
 import { validationError } from "@worker/handlers/http.utils";
 import { AppError } from "@worker/types/errors";
 import type { HonoEnv } from "@worker/types/hono-env";
-import { buildCookieOptions } from "@worker/utils/cookie";
+import { buildCookieOptions, buildHostCookieOptions } from "@worker/utils/cookie";
 import {
   clearConflictingSessions,
   getClientInfo,
@@ -86,12 +87,12 @@ export class AuthMagicLinkHandler {
         .verifyMagicLink(result.output.token, resolved.appId, ip, userAgent);
 
       if (loginResult.requires2FA) {
+        setCookie(c, TWO_FACTOR_CHALLENGE_COOKIE, loginResult.twoFactorToken, buildHostCookieOptions(config, 300));
         const response: ApiResponse<LoginResultData> = {
           success: true,
           data: {
             status: "requires_2fa",
             appId: resolved.appId,
-            twoFactorToken: loginResult.twoFactorToken,
             redirect: resolved.redirect,
           },
         };

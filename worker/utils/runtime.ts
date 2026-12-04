@@ -12,7 +12,7 @@ import { AuthService } from "@worker/services/auth.service";
 import { EmailService } from "@worker/services/email.service";
 import { AppError } from "@worker/types/errors";
 import type { HonoEnv } from "@worker/types/hono-env";
-import type { AppRecord, DerbentConfig } from "@worker/types/models";
+import type { AdminActorContext, AppRecord, DerbentConfig } from "@worker/types/models";
 import { buildCookieOptions, parseCookieHeaderAll } from "@worker/utils/cookie";
 import { Logger } from "@worker/utils/logger";
 import { sanitizeRedirect } from "@worker/utils/url";
@@ -69,12 +69,12 @@ export function createRuntimeServices(
   const logger = new Logger(config.LOG_LEVEL || "info");
   const userRepo = new UserRepository(env.DB);
   const sessionRepo = new SessionRepository(env.KV);
-  const tokenRepo = new TokenRepository(env.DB, env.DERBENT_API_KEY);
+  const tokenRepo = new TokenRepository(env.DB, env.DERBENT_ENCRYPTION_KEY);
   const userTokenVersionRepo = new UserTokenVersionRepository(env.KV);
   const auditLogRepo = new AuditLogRepository(env.DB);
   const loginAttemptRepo = new LoginAttemptRepository(env.DB);
   const settingsRepo = new SettingsRepository(env.DB, env.KV);
-  const appRepo = new AppRepository(env.DB);
+  const appRepo = new AppRepository(env.DB, env.KV);
 
   const isDev = config.APP_ENV === "development";
   const activeQueue = isDev || disableEmailQueue ? undefined : env.EMAIL_QUEUE;
@@ -101,7 +101,7 @@ export function createRuntimeServices(
     auditLogRepo,
     loginAttemptRepo,
     hashIterations,
-    env.DERBENT_API_KEY,
+    env.DERBENT_ENCRYPTION_KEY,
   );
 
   const adminService = new AdminService(
@@ -110,6 +110,7 @@ export function createRuntimeServices(
     userTokenVersionRepo,
     appRepo,
     settingsRepo,
+    tokenRepo,
     hashIterations,
   );
 
@@ -134,6 +135,13 @@ export function getClientInfo(c: Context<HonoEnv>): { readonly ip: string; reado
   return {
     ip: c.req.header("cf-connecting-ip") || "unknown",
     userAgent: c.req.header("user-agent") || "unknown",
+  };
+}
+
+export function getAdminActorInfo(c: Context<HonoEnv>): AdminActorContext {
+  return {
+    ip: c.req.header("x-admin-client-ip")?.trim() || c.req.header("cf-connecting-ip")?.trim() || "service-binding",
+    userAgent: c.req.header("x-admin-user-agent")?.trim() || c.req.header("user-agent")?.trim() || "service-binding",
   };
 }
 

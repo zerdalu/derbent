@@ -127,6 +127,7 @@ export class AuthTwoFactorHandler {
   }
 
   static async verifyTwoFactorLogin(c: Context<HonoEnv>): Promise<Response> {
+    const config = c.get("config");
     try {
       const body = await readJsonBody(c);
       const result = v.safeParse(TwoFactorVerifyInputSchema, body);
@@ -134,10 +135,8 @@ export class AuthTwoFactorHandler {
         return validationError(c, result.issues[0]?.message ?? "Invalid two-factor verification request.");
       }
 
-      const config = c.get("config");
       const cookieToken = getCookie(c, TWO_FACTOR_CHALLENGE_COOKIE)?.trim();
-      const effectiveToken = result.output.token === "cookie" ? (cookieToken ?? "") : result.output.token;
-      if (!effectiveToken) {
+      if (!cookieToken) {
         throw new AppError("Session expired. Please log in again.", 401);
       }
 
@@ -152,11 +151,9 @@ export class AuthTwoFactorHandler {
 
       const loginResult = await c
         .get("authService")
-        .verifyTwoFactorLogin(effectiveToken, result.output.code, ip, userAgent, resolved.appId);
+        .verifyTwoFactorLogin(cookieToken, result.output.code, ip, userAgent, resolved.appId);
 
-      if (cookieToken) {
-        deleteCookie(c, TWO_FACTOR_CHALLENGE_COOKIE, buildHostCookieOptions(config));
-      }
+      deleteCookie(c, TWO_FACTOR_CHALLENGE_COOKIE, buildHostCookieOptions(config));
 
       await clearConflictingSessions(c, loginResult.app);
       const cookieOpts = buildCookieOptions(config, 86400);
@@ -168,6 +165,9 @@ export class AuthTwoFactorHandler {
       };
       return c.json(response, 200);
     } catch (error: unknown) {
+      if (error instanceof AppError && (error.status === 401 || error.status === 429)) {
+        deleteCookie(c, TWO_FACTOR_CHALLENGE_COOKIE, buildHostCookieOptions(config));
+      }
       return handleApiError(c, error);
     }
   }

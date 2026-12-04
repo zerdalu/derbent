@@ -4,23 +4,23 @@ Self-hosted authentication and SSO engine for Cloudflare Workers, powered by Rea
 
 - Cross-subdomain SSO and app-isolated accounts
 - Email/password, Magic Link, GitHub OAuth, and Google OAuth login
-- TOTP Two-Factor Authentication (2FA) with QR setup, at-rest AES-GCM secret encryption, and replay protection
-- Stateful opaque sessions in KV (no JWTs) with User-Agent hijack protection
-- Pure Cloudflare Worker RPC for consuming Workers (`verifySession`, `logoutSession`)
-- Audit logging with scheduled retention pruning and async email queue delivery
-- React 19 + Base UI + Tailwind CSS v4 SPA backed by `/api/*` JSON endpoints
+- TOTP Two-Factor Authentication (2FA) with QR setup, HKDF AES-GCM at-rest secret encryption, `HttpOnly` pre-2FA challenge cookies, and replay protection
+- Stateful opaque sessions in KV (no JWTs) with User-Agent hijack protection and cached edge app verification
+- Pure Cloudflare Worker RPC for consuming Workers (`verifySession`, `logoutSession`, and Service-Binding-only `adminFetch`)
+- Audit logging with caller attribution, scheduled chunked retention pruning, and async email queue delivery
+- React 19 + Base UI + Tailwind CSS v4 SPA backed by `/api/*` JSON endpoints and hardened CSP/HSTS headers
 
 ```text
 Browser / SPA (React + Base UI)
   │
   ▼
-Derbent Worker (/api/*, /auth/*) ──► D1 (users, apps, settings, audit_logs, auth_tokens, auth_counters)
-  ▲                               ├── KV (sessions, token versions, config cache, admin blocks)
-  │                               ├── Rate Limiting (AUTH_LIMITER)
-  │                               └── Queue (derbent-email-queue ──► Resend)
-Worker RPC (WorkerEntrypoint)
-  │
-Consuming App Worker ──► Cloudflare Cache API
+Derbent Worker (/api/auth/*, /auth/*) ──► D1 (users, apps, settings, audit_logs, auth_tokens, auth_counters)
+  ▲                                    ├── KV (sessions, token versions, apps cache, encrypted config cache)
+  │                                    ├── Rate Limiting (AUTH_LIMITER)
+  │                                    └── Queue (derbent-email-queue ──► Resend)
+Worker RPC / Service Binding (WorkerEntrypoint)
+  ├── Consuming App Worker ──► verifySession / logoutSession (+ optional Cloudflare Cache API)
+  └── Admin Dashboard Worker ──► adminFetch (/api/admin/* — hidden from public internet)
 ```
 
 ---
@@ -31,7 +31,7 @@ Consuming App Worker ──► Cloudflare Cache API
 - `worker/` — Cloudflare Worker (`DerbentWorker extends WorkerEntrypoint`), Hono API handlers, services, repositories, and middleware
 - `src/` — React 19 SPA pages, History-API router, API client, QR generator, and theme state
 - `ui/` — Base UI + Tailwind CSS v4 design system primitives
-- `migrations/` — D1 SQL schema migrations (`0001_init.sql`)
+- `migrations/` — D1 SQL schema migrations (`0001_init.sql`, `0002_optimize_indexes.sql`)
 - `db/` — Database reset and seed SQL scripts (`reset.sql`, `seed-apps.sql`)
 
 ---
@@ -80,20 +80,23 @@ GITHUB_CLIENT_ID=your_github_client_id
 GITHUB_CLIENT_SECRET=your_github_client_secret
 GOOGLE_CLIENT_ID=your_google_client_id
 GOOGLE_CLIENT_SECRET=your_google_client_secret
-DERBENT_API_KEY=your_generated_hex_string_here
+DERBENT_API_KEY=your_generated_admin_bearer_secret
+DERBENT_ENCRYPTION_KEY=your_generated_encryption_secret
 ```
 
-Generate `DERBENT_API_KEY` (used for `/api/admin/*` Bearer authentication and, via domain-separated key derivation, AES-GCM encryption of secret settings in D1, TOTP 2FA secrets in D1, and cached dynamic settings in KV):
+Generate separate 32-byte secrets for `DERBENT_API_KEY` (used exclusively for `/api/admin/*` Bearer authentication) and `DERBENT_ENCRYPTION_KEY` (used via Web Crypto HKDF-SHA256 for AES-256-GCM encryption of secret settings in D1, TOTP 2FA secrets in D1, and cached dynamic settings in KV):
 
 ```bash
+openssl rand -hex 32
 openssl rand -hex 32
 ```
 
 Notes:
 
+- **Key Rotation:** `DERBENT_ENCRYPTION_KEY` supports a comma-separated key ring (`newKey,previousKey`): new writes encrypt with the first key while reads try each key in order. Rotating `DERBENT_API_KEY` never invalidates encrypted TOTP or setting records.
 - **OAuth Callback URLs:** Configure GitHub and Google OAuth apps with `/auth/github/callback` and `/auth/google/callback` (e.g., `http://localhost:7777/auth/github/callback` locally and `https://derbent.zerdalu.com/auth/github/callback` in production).
 - **PBKDF2 Limit:** `PBKDF2_ITERATIONS` supports `10000` to `100000` (Cloudflare Workers Web Crypto cap).
-- **Dynamic Apps & Settings:** Applications are stored in the D1 `apps` table (seeded with `sso` by `migrations/0001_init.sql`) and managed via `/api/admin/apps`. Dynamic settings updates require `USE_DYNAMIC_CONFIG=true`; `APP_ENV` is deploy-time only and cannot be changed at runtime.
+- **Dynamic Apps & Settings:** Applications are stored in the D1 `apps` table (seeded with `sso` by `migrations/0001_init.sql`), cached in KV (`derbent_apps_cache`), and managed via `/api/admin/apps`. Dynamic settings updates require `USE_DYNAMIC_CONFIG=true`; `APP_ENV` is deploy-time only and cannot be changed at runtime.
 
 ### 4. Development & Verification
 
@@ -200,7 +203,9 @@ export async function verifyWithDerbent(c: Context, appId: string) {
 
 #### `verifySession(cookieHeader, appId, clientIp, clientUserAgent)`
 
-Verifies the session cookie (`session_<appId>`, falling back to `session_sso` when `appId !== "sso"`).
+Verifies the session cookie (`session_<appId>`, falling back to `session_sso` when `appId !== "sso"`). In steady state, `verifySession` resolves entirely from KV + isolate memory (`session:<id>`, `user_ver:<userId>`, and `derbent_apps_cache`) with zero D1 queries.
+
+> **KV Eventual Consistency Note:** Because sessions and `user_ver:<userId>` records live in Cloudflare KV to keep edge verification off D1, session revocations (logout, password reset/change, 2FA change, lock, or deletion) propagate globally across remote Cloudflare PoPs within KV's eventual consistency window (typically up to ~60 seconds, plus any optional `caches.default` TTL in consuming Workers).
 
 Returns a discriminated union `RpcVerifyResult`:
 
@@ -228,6 +233,10 @@ Returns a discriminated union `RpcVerifyResult`:
 
 Destroys the active session in KV (verifying session existence and application ownership) and logs the logout event. Returns `{ "ok": true }` or `{ "ok": false, "status": 400 | 401 | 403 | 500, "code": "...", "message": "..." }`.
 
+#### `adminFetch(request)`
+
+Dispatches an internal `Request` (targeting `/api/admin/*` with `Authorization: Bearer <DERBENT_API_KEY>`) to Derbent's internal Admin router over a Cloudflare Service Binding. Public internet requests to `/api/admin/*` return `404 NOT_FOUND` in production.
+
 ---
 
 ## Auth & Public API Reference
@@ -237,36 +246,36 @@ All JSON API endpoints return the `ApiResponse<T>` envelope:
 - Success: `{ "success": true, "data": ... }`
 - Error: `{ "success": false, "error": { "code": "...", "message": "..." } }`
 
-State-changing `/api/auth/*` endpoints enforce `application/json`, `Origin` / `Sec-Fetch-Site` CSRF validation, and IP rate limiting (`AUTH_LIMITER`).
+`/api/auth/*` endpoints enforce IP rate limiting (`AUTH_LIMITER`), and state-changing requests enforce `application/json` plus `Origin` / `Sec-Fetch-Site` CSRF validation.
 
-| Endpoint                                | Method | Description                                                                          |
-| :-------------------------------------- | :----- | :----------------------------------------------------------------------------------- |
-| `/api/health`                           | `GET`  | Service health status                                                                |
-| `/api/auth/dashboard`                   | `GET`  | Active session statuses across registered apps                                       |
-| `/api/auth/context`                     | `GET`  | Target app context and OAuth provider flags                                          |
-| `/api/auth/login`                       | `POST` | Password login (returns `authenticated`, `requires_2fa`, or `verification_required`) |
-| `/api/auth/register`                    | `POST` | Register account and enqueue verification email                                      |
-| `/api/auth/verify-email`                | `POST` | Verify account using email token                                                     |
-| `/api/auth/logout`                      | `POST` | Revoke current app/SSO session                                                       |
-| `/api/auth/logout-all`                  | `POST` | Revoke all sessions for the current user ID                                          |
-| `/api/auth/logout-all-email`            | `POST` | Revoke all sessions across all accounts matching the active email                    |
-| `/api/auth/forgot-password`             | `POST` | Request password reset email                                                         |
-| `/api/auth/reset-password`              | `POST` | Complete password reset using token                                                  |
-| `/api/auth/change-password`             | `POST` | Change password for authenticated session                                            |
-| `/api/auth/magic-link/request`          | `POST` | Send one-time magic link email                                                       |
-| `/api/auth/magic-link/verify`           | `POST` | Sign in with one-time magic link token                                               |
-| `/api/auth/2fa/setup`                   | `GET`  | Check 2FA status or generate setup secret & `otpauthUrl`                             |
-| `/api/auth/2fa/enable`                  | `POST` | Confirm TOTP code and enable 2FA                                                     |
-| `/api/auth/2fa/disable`                 | `POST` | Confirm TOTP code and disable 2FA                                                    |
-| `/api/auth/2fa/verify`                  | `POST` | Complete 2FA challenge during sign-in                                                |
-| `/auth/github`, `/auth/github/callback` | `GET`  | GitHub OAuth flow                                                                    |
-| `/auth/google`, `/auth/google/callback` | `GET`  | Google OAuth flow                                                                    |
+| Endpoint                                | Method | Description                                                                            |
+| :-------------------------------------- | :----- | :------------------------------------------------------------------------------------- |
+| `/api/health`                           | `GET`  | Service health status                                                                  |
+| `/api/auth/dashboard`                   | `GET`  | Active session statuses across registered apps                                         |
+| `/api/auth/context`                     | `GET`  | Target app context and OAuth provider flags                                            |
+| `/api/auth/login`                       | `POST` | Password login (returns `authenticated`, `requires_2fa`, or `verification_required`)   |
+| `/api/auth/register`                    | `POST` | Register account and enqueue verification email (uniform response against enumeration) |
+| `/api/auth/verify-email`                | `POST` | Verify account using email token                                                       |
+| `/api/auth/logout`                      | `POST` | Revoke current app/SSO session                                                         |
+| `/api/auth/logout-all`                  | `POST` | Revoke all sessions for the current user ID                                            |
+| `/api/auth/logout-all-email`            | `POST` | Revoke all sessions across all accounts matching the active email                      |
+| `/api/auth/forgot-password`             | `POST` | Request password reset email                                                           |
+| `/api/auth/reset-password`              | `POST` | Complete password reset using token                                                    |
+| `/api/auth/change-password`             | `POST` | Change password for authenticated session                                              |
+| `/api/auth/magic-link/request`          | `POST` | Send one-time magic link email                                                         |
+| `/api/auth/magic-link/verify`           | `POST` | Sign in with one-time magic link token                                                 |
+| `/api/auth/2fa/setup`                   | `GET`  | Check 2FA status or generate setup secret & `otpauthUrl`                               |
+| `/api/auth/2fa/enable`                  | `POST` | Confirm TOTP code and enable 2FA                                                       |
+| `/api/auth/2fa/disable`                 | `POST` | Confirm TOTP code and disable 2FA                                                      |
+| `/api/auth/2fa/verify`                  | `POST` | Complete 2FA challenge during sign-in using `HttpOnly` challenge cookie                |
+| `/auth/github`, `/auth/github/callback` | `GET`  | GitHub OAuth flow                                                                      |
+| `/auth/google`, `/auth/google/callback` | `GET`  | Google OAuth flow                                                                      |
 
 ---
 
-## Admin API Reference
+## Admin API Reference (Service Binding Only in Production)
 
-All `/api/admin/*` endpoints require `Authorization: Bearer <DERBENT_API_KEY>` (with isolated IP rate limiting on failed authentication attempts) and return `ApiResponse<T>`.
+In production, `/api/admin/*` is hidden from the public internet (`404 NOT_FOUND`) and is reachable exclusively via Cloudflare Service Bindings (`c.env.DERBENT_SERVICE.adminFetch(req)` or `c.env.DERBENT_SERVICE.fetch(new Request("https://auth.internal/api/admin/..."))`; in `development`, `http://localhost:7777/api/admin/*` is also enabled). All `/api/admin/*` endpoints require `Authorization: Bearer <DERBENT_API_KEY>`, log failed auth attempts and mutations to `audit_logs`, and return `ApiResponse<T>`.
 
 | Endpoint                          | Method   | Description                                                                                                              |
 | :-------------------------------- | :------- | :----------------------------------------------------------------------------------------------------------------------- |
@@ -282,10 +291,10 @@ All `/api/admin/*` endpoints require `Authorization: Bearer <DERBENT_API_KEY>` (
 | `/api/admin/users/:id`            | `GET`    | Get user profile (`AdminUserView`, omitting password hashes and 2FA secrets)                                             |
 | `/api/admin/users/:id`            | `PATCH`  | Update user metadata, app assignment, or email verification status                                                       |
 | `/api/admin/users/:id/password`   | `POST`   | Force reset a password-based user's password                                                                             |
-| `/api/admin/users/:id/2fa`        | `DELETE` | Disable 2FA for a user                                                                                                   |
+| `/api/admin/users/:id/2fa`        | `DELETE` | Disable 2FA for a user, clear pending setup tokens, and rotate `token_version`                                           |
 | `/api/admin/users/:id/sessions`   | `DELETE` | Revoke all active sessions for a user                                                                                    |
 | `/api/admin/users/:id/lock`       | `POST`   | Lock or unlock a user account                                                                                            |
-| `/api/admin/users/:id`            | `DELETE` | Delete user and anonymize historical audit logs                                                                          |
+| `/api/admin/users/:id`            | `DELETE` | Delete user, purge associated tokens/counters, and anonymize historical audit logs                                       |
 | `/api/admin/audit-logs`           | `GET`    | Paginated audit logs (`?page=1&limit=50&action=...`)                                                                     |
 | `/api/admin/users/:id/audit-logs` | `GET`    | Paginated audit logs for a specific user                                                                                 |
 
@@ -293,14 +302,14 @@ All `/api/admin/*` endpoints require `Authorization: Bearer <DERBENT_API_KEY>` (
 
 ## Security & Architecture
 
-- **No JWTs:** Opaque session tokens stored in Cloudflare KV under the `session:` namespace with strict session ID format validation.
-- **Scoped Cookies:** Session cookies use `COOKIE_DOMAIN` for cross-subdomain SSO, while OAuth state and OAuth 2FA challenge cookies are restricted to the Derbent host only.
-- **SSO Priority:** Once a verified `sso` account exists for an email, app-specific accounts for that email cannot be created; verified accounts always take precedence over unverified records, and OAuth auto-provisioning and password resets preserve SSO/app account uniqueness.
-- **Hashed & Version-Bound Tokens:** Email verification, password reset, magic-link, and 2FA challenge tokens are stored as SHA-256 digests in D1, bound to `token_version` (with unverified re-registration password hashes bound to the verification token payload until confirmed), and paired with per-user email cooldowns.
-- **At-Rest Secret & TOTP Encryption:** Dynamic secret settings, cached dynamic settings in KV, and user TOTP 2FA secrets in D1 are encrypted at rest using domain-separated AES-GCM keys derived from `DERBENT_API_KEY`.
-- **Hijack & Revocation Protection:** Sessions verify `User-Agent` consistency, active application login availability, and `token_version` revocation state (with direct KV version updates, revoked tombstones for locked/deleted users, and session version rotation on 2FA changes), plus debounced IP-change audit logging.
-- **Abuse Controls:** IP rate limiting (`AUTH_LIMITER`) on state-changing auth and OAuth endpoints, isolated failed-auth rate limiting on `/api/admin/*`, atomic D1-backed login and TOTP attempt reservation prior to verification (with clean-IP protection against global email lockout DoS), single-use TOTP replay guards, strict redirect sanitization, and allowlist-based SVG XSS validation with entity-smuggling blocks and size caps.
-- **Scheduled Maintenance:** Daily cron (`0 0 * * *`) prunes `audit_logs` older than `AUDIT_LOG_RETENTION_DAYS` along with expired rows from `auth_tokens` and `auth_counters`.
+- **No JWTs:** Opaque session tokens stored in Cloudflare KV under the `session:` namespace with strict session ID format validation and bounded cookie parsing.
+- **Scoped `HttpOnly` Cookies:** Session cookies use `COOKIE_DOMAIN` for cross-subdomain SSO, while OAuth state/PKCE cookies and pre-2FA challenge cookies (`two_factor_challenge`) are `HttpOnly` and restricted to the Derbent host only (never exposed to JavaScript or URL history).
+- **SSO Priority & Anti-Enumeration:** Once a verified `sso` account exists for an email, app-specific accounts for that email cannot be created; verified accounts always take precedence over unverified records, and `/api/auth/register` returns uniform responses with upfront PBKDF2 hashing to prevent account enumeration.
+- **Hashed, Version-Bound Tokens & Atomic Cooldowns:** Email verification, password reset, magic-link, and 2FA challenge tokens are stored as SHA-256 digests in D1, bound to `token_version`, and paired with atomic single-statement `ON CONFLICT` D1 email cooldowns.
+- **Separated Keys & HKDF At-Rest Encryption:** Admin API authentication (`DERBENT_API_KEY`) is isolated from data-at-rest encryption (`DERBENT_ENCRYPTION_KEY`), which derives domain-separated AES-256-GCM keys via Web Crypto HKDF-SHA256 and fails closed if missing.
+- **Hijack & Eventually Consistent Revocation Protection:** Sessions verify `User-Agent` consistency, cached application login availability, and KV-backed `token_version` revocation state (`user_ver:<userId>`), trading KV's ~60s eventual consistency window to keep `verifySession` completely off D1 in steady state.
+- **Static Asset Hardening:** `public/_headers` enforces strict `Content-Security-Policy` (no `'unsafe-inline'` in `script-src`), `Strict-Transport-Security`, and `X-Frame-Options: DENY`.
+- **Scheduled Maintenance:** Daily cron (`0 0 * * *`) prunes `audit_logs` older than `AUDIT_LOG_RETENTION_DAYS` along with expired rows from `auth_tokens` and `auth_counters` in bounded batches.
 
 ---
 

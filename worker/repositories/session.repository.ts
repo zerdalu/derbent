@@ -3,7 +3,6 @@ import * as v from "valibot";
 
 const SESSION_KEY_PREFIX = "session:";
 const VALID_SESSION_ID_REGEX = /^[a-zA-Z0-9-]+$/;
-const LEGACY_UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function isSafeSessionId(sessionId: string): boolean {
   return sessionId.length >= 16 && sessionId.length <= 128 && VALID_SESSION_ID_REGEX.test(sessionId);
@@ -32,10 +31,7 @@ export class SessionRepository {
       return null;
     }
 
-    let data = await this.kv.get(this.getKey(sessionId));
-    if (!data && LEGACY_UUID_REGEX.test(sessionId)) {
-      data = await this.kv.get(sessionId);
-    }
+    const data = await this.kv.get(this.getKey(sessionId));
     if (!data) {
       return null;
     }
@@ -55,8 +51,5 @@ export class SessionRepository {
     }
 
     await this.kv.delete(this.getKey(sessionId));
-    if (LEGACY_UUID_REGEX.test(sessionId)) {
-      await this.kv.delete(sessionId);
-    }
   }
 }

@@ -57,9 +57,9 @@ export async function resolveEffectiveConfig(env: CloudflareBindings): Promise<D
     return baseConfig;
   }
 
-  const masterKey = env.DERBENT_API_KEY;
+  const masterKey = env.DERBENT_ENCRYPTION_KEY;
   if (!masterKey) {
-    console.warn("[Config] USE_DYNAMIC_CONFIG is enabled, but DERBENT_API_KEY is missing.");
+    console.warn("[Config] USE_DYNAMIC_CONFIG is enabled, but DERBENT_ENCRYPTION_KEY is missing.");
     return baseConfig;
   }
 

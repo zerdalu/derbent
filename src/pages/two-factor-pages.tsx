@@ -1,7 +1,7 @@
 import { AuthAlert, AuthShell } from "@/components/auth-shell";
 import { QrCode } from "@/components/qr-code";
 import { apiGet, apiPost } from "@/utils/api-client";
-import { buildAuthQuery, navigate, scrubSearchParam, useRouterLocation } from "@/utils/router";
+import { buildAuthQuery, navigate, useRouterLocation } from "@/utils/router";
 import { ShieldCheckIcon } from "@phosphor-icons/react";
 import {
   RedirectResultDataSchema,
@@ -26,15 +26,9 @@ export function TwoFactorVerifyPage(): ReactElement {
   const redirect = params.get("redirect") || "/";
   const qs = buildAuthQuery(appId, redirect);
 
-  const [capturedToken] = useState<string>(() => params.get("token")?.trim() || "cookie");
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-
-  // Scrub the two-factor challenge token from the browser URL bar and session history
-  useEffect(() => {
-    scrubSearchParam("token");
-  }, []);
 
   const handleBackClick = (event: MouseEvent<HTMLAnchorElement>): void => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
@@ -47,7 +41,6 @@ export function TwoFactorVerifyPage(): ReactElement {
   const submitVerify = async (): Promise<void> => {
     setError(null);
     const parsed = v.safeParse(TwoFactorVerifyInputSchema, {
-      token: capturedToken,
       code,
       appId,
       redirect,

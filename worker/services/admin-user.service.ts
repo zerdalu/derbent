@@ -1,10 +1,11 @@
 import type { AdminUpdateUserInput, AdminUserView, PaginatedResult } from "@shared/schemas/admin";
 import type { AppRepository } from "@worker/repositories/app.repository";
 import type { AuditLogRepository } from "@worker/repositories/audit-log.repository";
+import type { TokenRepository } from "@worker/repositories/token.repository";
 import type { UserTokenVersionRepository } from "@worker/repositories/user-token-version.repository";
 import type { UserRepository } from "@worker/repositories/user.repository";
 import { AppError } from "@worker/types/errors";
-import type { UserRecord } from "@worker/types/models";
+import type { AdminActorContext, UserRecord } from "@worker/types/models";
 import { hashPassword } from "@worker/utils/crypto";
 
 function toAdminUserView(user: UserRecord): AdminUserView {
@@ -28,6 +29,7 @@ export class AdminUserService {
   private readonly auditLogRepo: AuditLogRepository;
   private readonly userTokenVersionRepo: UserTokenVersionRepository;
   private readonly appRepo: AppRepository;
+  private readonly tokenRepo: TokenRepository;
   private readonly hashIterations: number;
 
   constructor(
@@ -35,12 +37,14 @@ export class AdminUserService {
     auditLogRepo: AuditLogRepository,
     userTokenVersionRepo: UserTokenVersionRepository,
     appRepo: AppRepository,
+    tokenRepo: TokenRepository,
     hashIterations: number,
   ) {
     this.userRepo = userRepo;
     this.auditLogRepo = auditLogRepo;
     this.userTokenVersionRepo = userTokenVersionRepo;
     this.appRepo = appRepo;
+    this.tokenRepo = tokenRepo;
     this.hashIterations = hashIterations;
   }
 
@@ -67,7 +71,7 @@ export class AdminUserService {
     return toAdminUserView(user);
   }
 
-  async updateUser(userId: string, data: AdminUpdateUserInput): Promise<AdminUserView> {
+  async updateUser(userId: string, data: AdminUpdateUserInput, actor?: AdminActorContext): Promise<AdminUserView> {
     const user = await this.userRepo.findById(userId);
     if (!user) {
       throw new AppError("User not found", 404);
@@ -114,32 +118,30 @@ export class AdminUserService {
 
     const isEmailUnverified = data.email_verified === 0 && user.email_verified === 1;
     const isMetadataChanged = updates.metadata !== undefined && updates.metadata !== user.metadata;
+    const shouldRotateVersion = isAppChanged || isEmailUnverified || isMetadataChanged;
 
-    let updatedUser = await this.userRepo.update(userId, updates);
+    const updatedUser = await this.userRepo.update(userId, updates, shouldRotateVersion);
     if (!updatedUser) {
       throw new AppError("Failed to update user", 500);
     }
 
-    if (isAppChanged || isEmailUnverified || isMetadataChanged) {
-      const newVersion = await this.userRepo.incrementTokenVersion(userId);
-      await this.userTokenVersionRepo.setUserVersion(userId, newVersion);
-      const refreshed = await this.userRepo.findById(userId);
-      if (refreshed) {
-        updatedUser = refreshed;
-      }
+    if (shouldRotateVersion) {
+      await this.userTokenVersionRepo.setUserVersion(userId, updatedUser.token_version);
     }
 
     await this.auditLogRepo.log({
       action: "admin_update_user",
       userId: user.id,
       email: user.email,
+      ip: actor?.ip,
+      userAgent: actor?.userAgent,
       details: auditDetails,
     });
 
     return toAdminUserView(updatedUser);
   }
 
-  async forceResetPassword(userId: string, newPassword: string): Promise<void> {
+  async forceResetPassword(userId: string, newPassword: string, actor?: AdminActorContext): Promise<void> {
     const user = await this.userRepo.findById(userId);
     if (!user) {
       throw new AppError("User not found", 404);
@@ -157,10 +159,12 @@ export class AdminUserService {
       action: "admin_force_password_reset",
       userId: user.id,
       email: user.email,
+      ip: actor?.ip,
+      userAgent: actor?.userAgent,
     });
   }
 
-  async disable2FA(userId: string): Promise<void> {
+  async disable2FA(userId: string, actor?: AdminActorContext): Promise<void> {
     const user = await this.userRepo.findById(userId);
     if (!user) {
       throw new AppError("User not found", 404);
@@ -170,16 +174,21 @@ export class AdminUserService {
       throw new AppError("2FA is already disabled for this user.", 400);
     }
 
-    await this.userRepo.disableTwoFactor(userId);
+    const newVersion = await this.userRepo.disableTwoFactorAndIncrementVersion(userId, [
+      this.tokenRepo.prepareDeleteTwoFactorSetupSecret(userId),
+      this.auditLogRepo.prepareLog({
+        action: "admin_disable_2fa",
+        userId: user.id,
+        email: user.email,
+        ip: actor?.ip,
+        userAgent: actor?.userAgent,
+      }),
+    ]);
 
-    await this.auditLogRepo.log({
-      action: "admin_disable_2fa",
-      userId: user.id,
-      email: user.email,
-    });
+    await this.userTokenVersionRepo.setUserVersion(userId, newVersion);
   }
 
-  async deleteUser(userId: string): Promise<void> {
+  async deleteUser(userId: string, actor?: AdminActorContext): Promise<void> {
     const user = await this.userRepo.findById(userId);
     if (!user) {
       throw new AppError("User not found", 404);
@@ -188,17 +197,22 @@ export class AdminUserService {
     const accountsForEmail = await this.userRepo.findAllByEmail(user.email);
     const hasOtherAccounts = accountsForEmail.some((entry) => entry.id !== userId);
 
-    await this.auditLogRepo.anonymizeByUserId(userId, hasOtherAccounts ? undefined : user.email);
-    await this.userRepo.delete(userId);
-    await this.userTokenVersionRepo.markUserRevoked(userId);
+    await this.userRepo.executeBatch([
+      this.auditLogRepo.prepareAnonymizeByUserId(userId, hasOtherAccounts ? undefined : user.email),
+      ...this.tokenRepo.prepareDeleteUserArtifacts(userId),
+      this.userRepo.prepareDelete(userId),
+      this.auditLogRepo.prepareLog({
+        action: "admin_delete_user",
+        ip: actor?.ip,
+        userAgent: actor?.userAgent,
+        details: { deletedUserId: userId },
+      }),
+    ]);
 
-    await this.auditLogRepo.log({
-      action: "admin_delete_user",
-      details: { deletedUserId: userId },
-    });
+    await this.userTokenVersionRepo.markUserRevoked(userId);
   }
 
-  async revokeAllSessions(userId: string): Promise<void> {
+  async revokeAllSessions(userId: string, actor?: AdminActorContext): Promise<void> {
     const user = await this.userRepo.findById(userId);
     if (!user) {
       throw new AppError("User not found", 404);
@@ -211,10 +225,12 @@ export class AdminUserService {
       action: "admin_revoke_sessions",
       userId: user.id,
       email: user.email,
+      ip: actor?.ip,
+      userAgent: actor?.userAgent,
     });
   }
 
-  async setAccountLockStatus(userId: string, locked: boolean): Promise<void> {
+  async setAccountLockStatus(userId: string, locked: boolean, actor?: AdminActorContext): Promise<void> {
     const user = await this.userRepo.findById(userId);
     if (!user) {
       throw new AppError("User not found", 404);
@@ -224,12 +240,11 @@ export class AdminUserService {
       return;
     }
 
-    await this.userRepo.setLockedStatus(userId, locked);
-
     if (locked) {
-      await this.userRepo.incrementTokenVersion(userId);
+      await this.userRepo.lockAndIncrementTokenVersion(userId);
       await this.userTokenVersionRepo.markUserRevoked(userId);
     } else {
+      await this.userRepo.setLockedStatus(userId, false);
       await this.userTokenVersionRepo.setUserVersion(userId, user.token_version);
     }
 
@@ -237,6 +252,8 @@ export class AdminUserService {
       action: locked ? "admin_lock_account" : "admin_unlock_account",
       userId: user.id,
       email: user.email,
+      ip: actor?.ip,
+      userAgent: actor?.userAgent,
     });
   }
 }

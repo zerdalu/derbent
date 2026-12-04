@@ -44,6 +44,7 @@ export default defineConfig(({ mode }) => {
         RESEND_DOMAIN: bindings.text("mail.zerdalu.com"),
         RESEND_API_KEY: bindings.secret(),
         DERBENT_API_KEY: bindings.secret(),
+        DERBENT_ENCRYPTION_KEY: bindings.secret(),
         GITHUB_CLIENT_ID: bindings.secret(),
         GITHUB_CLIENT_SECRET: bindings.secret(),
         GOOGLE_CLIENT_ID: bindings.secret(),

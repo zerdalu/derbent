@@ -151,15 +151,9 @@ export function VerifyMagicLinkPage(): ReactElement {
       case "authenticated":
         navigate(result.data.redirect, { replace: true });
         return;
-      case "requires_2fa": {
-        const verifyQs = new URLSearchParams({
-          token: result.data.twoFactorToken,
-          app_id: result.data.appId,
-          redirect: result.data.redirect,
-        }).toString();
-        navigate(`/2fa/verify?${verifyQs}`, { replace: true });
+      case "requires_2fa":
+        navigate(`/2fa/verify?${buildAuthQuery(result.data.appId, result.data.redirect)}`, { replace: true });
         return;
-      }
       case "verification_required":
         navigate(`/verify-pending?${buildAuthQuery(result.data.appId, result.data.redirect)}`, {
           replace: true,

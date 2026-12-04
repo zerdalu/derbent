@@ -129,15 +129,9 @@ export function LoginPage(): ReactElement {
       case "authenticated":
         navigate(res.data.redirect);
         break;
-      case "requires_2fa": {
-        const verifyQs = new URLSearchParams({
-          token: res.data.twoFactorToken,
-          app_id: res.data.appId,
-          redirect: res.data.redirect,
-        }).toString();
-        navigate(`/2fa/verify?${verifyQs}`);
+      case "requires_2fa":
+        navigate(`/2fa/verify?${buildAuthQuery(res.data.appId, res.data.redirect)}`);
         break;
-      }
       case "verification_required":
         navigate(`/verify-pending?${buildAuthQuery(res.data.appId, res.data.redirect)}`);
         break;

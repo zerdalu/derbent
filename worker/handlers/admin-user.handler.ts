@@ -9,7 +9,7 @@ import {
 import type { ApiResponse } from "@shared/types/api-response";
 import { parsePositiveInt, validationError } from "@worker/handlers/http.utils";
 import type { HonoEnv } from "@worker/types/hono-env";
-import { handleApiError, readJsonBody } from "@worker/utils/runtime";
+import { getAdminActorInfo, handleApiError, readJsonBody } from "@worker/utils/runtime";
 import type { Context } from "hono";
 import * as v from "valibot";
 
@@ -62,7 +62,7 @@ export class AdminUserHandler {
         return validationError(c, result.issues[0]?.message ?? "Validation failed.");
       }
 
-      const user = await c.get("adminService").updateUser(id, result.output);
+      const user = await c.get("adminService").updateUser(id, result.output, getAdminActorInfo(c));
       const response: ApiResponse<AdminUserView> = {
         success: true,
         data: user,
@@ -86,7 +86,7 @@ export class AdminUserHandler {
         return validationError(c, result.issues[0]?.message ?? "Validation failed.");
       }
 
-      await c.get("adminService").forceResetPassword(id, result.output.newPassword);
+      await c.get("adminService").forceResetPassword(id, result.output.newPassword, getAdminActorInfo(c));
       const response: ApiResponse<{ readonly reset: boolean }> = {
         success: true,
         data: { reset: true },
@@ -104,7 +104,7 @@ export class AdminUserHandler {
     }
 
     try {
-      await c.get("adminService").disable2FA(id);
+      await c.get("adminService").disable2FA(id, getAdminActorInfo(c));
       const response: ApiResponse<{ readonly disabled: boolean }> = {
         success: true,
         data: { disabled: true },
@@ -122,7 +122,7 @@ export class AdminUserHandler {
     }
 
     try {
-      await c.get("adminService").deleteUser(id);
+      await c.get("adminService").deleteUser(id, getAdminActorInfo(c));
       const response: ApiResponse<{ readonly deleted: boolean }> = {
         success: true,
         data: { deleted: true },
@@ -140,7 +140,7 @@ export class AdminUserHandler {
     }
 
     try {
-      await c.get("adminService").revokeAllSessions(id);
+      await c.get("adminService").revokeAllSessions(id, getAdminActorInfo(c));
       const response: ApiResponse<{ readonly revoked: boolean }> = {
         success: true,
         data: { revoked: true },
@@ -164,7 +164,7 @@ export class AdminUserHandler {
         return validationError(c, result.issues[0]?.message ?? "Validation failed.");
       }
 
-      await c.get("adminService").setAccountLockStatus(id, result.output.locked);
+      await c.get("adminService").setAccountLockStatus(id, result.output.locked, getAdminActorInfo(c));
       const response: ApiResponse<{ readonly locked: boolean }> = {
         success: true,
         data: { locked: result.output.locked },

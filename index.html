@@ -5,14 +5,7 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Derbent</title>
-    <script>
-      try {
-        var theme = localStorage.getItem("derbent-theme");
-        if (theme === "light" || theme === "dark") {
-          document.documentElement.dataset.theme = theme;
-        }
-      } catch {}
-    </script>
+    <script src="/theme-init.js"></script>
     <meta name="description" content="Self-hosted authentication and SSO engine powered by Cloudflare Workers." />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://derbent.zerdalu.com/" />

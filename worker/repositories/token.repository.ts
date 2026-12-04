@@ -21,6 +21,10 @@ const TwoFactorLoginPayloadSchema = v.object({
 export type TwoFactorLoginPayload = v.InferInput<typeof TwoFactorLoginPayloadSchema>;
 export type TwoFactorLoginRecord = v.InferOutput<typeof TwoFactorLoginPayloadSchema>;
 
+function escapeLikePattern(raw: string): string {
+  return raw.replace(/[\\%_]/g, "\\$&");
+}
+
 function parseVersionedUserToken(raw: string | null): VersionedUserToken | null {
   if (!raw) {
     return null;
@@ -84,6 +88,26 @@ export class TokenRepository {
       .run();
   }
 
+  private async tryAcquireCooldown(key: string, ttlSeconds: number): Promise<boolean> {
+    const now = Date.now();
+    const expiresAt = now + ttlSeconds * 1000;
+    const row = await this.db
+      .prepare(
+        `INSERT INTO auth_tokens (key, payload, attempts, expires_at)
+         VALUES (?, '1', 0, ?)
+         ON CONFLICT(key) DO UPDATE SET
+           payload = '1',
+           attempts = 0,
+           expires_at = excluded.expires_at
+         WHERE auth_tokens.expires_at <= ?
+         RETURNING key`,
+      )
+      .bind(key, expiresAt, now)
+      .first<{ key: string }>();
+
+    return row !== null;
+  }
+
   private async getTokenRow(key: string): Promise<{ readonly payload: string; readonly attempts: number } | null> {
     return await this.db
       .prepare("SELECT payload, attempts FROM auth_tokens WHERE key = ? AND expires_at > ?")
@@ -141,12 +165,12 @@ export class TokenRepository {
     await this.deleteToken(key);
   }
 
-  async isVerificationEmailOnCooldown(userId: string): Promise<boolean> {
-    return this.hasActiveToken(`verify_email_cd:${userId}`);
+  async tryAcquireVerificationEmailCooldown(userId: string, ttlSeconds = 60): Promise<boolean> {
+    return this.tryAcquireCooldown(`verify_email_cd:${userId}`, ttlSeconds);
   }
 
-  async setVerificationEmailCooldown(userId: string, ttlSeconds = 60): Promise<void> {
-    await this.putToken(`verify_email_cd:${userId}`, "1", ttlSeconds);
+  async releaseVerificationEmailCooldown(userId: string): Promise<void> {
+    await this.deleteToken(`verify_email_cd:${userId}`);
   }
 
   async savePasswordResetToken(token: string, userId: string, tokenVersion: number, ttlSeconds = 900): Promise<void> {
@@ -171,12 +195,12 @@ export class TokenRepository {
     await this.deleteToken(key);
   }
 
-  async isPasswordResetOnCooldown(userId: string): Promise<boolean> {
-    return this.hasActiveToken(`reset_pwd_cd:${userId}`);
+  async tryAcquirePasswordResetCooldown(userId: string, ttlSeconds = 60): Promise<boolean> {
+    return this.tryAcquireCooldown(`reset_pwd_cd:${userId}`, ttlSeconds);
   }
 
-  async setPasswordResetCooldown(userId: string, ttlSeconds = 60): Promise<void> {
-    await this.putToken(`reset_pwd_cd:${userId}`, "1", ttlSeconds);
+  async releasePasswordResetCooldown(userId: string): Promise<void> {
+    await this.deleteToken(`reset_pwd_cd:${userId}`);
   }
 
   async saveMagicLinkToken(token: string, userId: string, tokenVersion: number, ttlSeconds = 900): Promise<void> {
@@ -201,12 +225,12 @@ export class TokenRepository {
     await this.deleteToken(key);
   }
 
-  async isMagicLinkOnCooldown(userId: string): Promise<boolean> {
-    return this.hasActiveToken(`magic_link_cd:${userId}`);
+  async tryAcquireMagicLinkCooldown(userId: string, ttlSeconds = 60): Promise<boolean> {
+    return this.tryAcquireCooldown(`magic_link_cd:${userId}`, ttlSeconds);
   }
 
-  async setMagicLinkCooldown(userId: string, ttlSeconds = 60): Promise<void> {
-    await this.putToken(`magic_link_cd:${userId}`, "1", ttlSeconds);
+  async releaseMagicLinkCooldown(userId: string): Promise<void> {
+    await this.deleteToken(`magic_link_cd:${userId}`);
   }
 
   async hasLoggedIpChangeNotice(sessionId: string, ip: string): Promise<boolean> {
@@ -236,6 +260,32 @@ export class TokenRepository {
 
   async deleteTwoFactorSetupSecret(userId: string): Promise<void> {
     await this.deleteToken(`2fa_setup:${userId}`);
+  }
+
+  prepareDeleteTwoFactorSetupSecret(userId: string): D1PreparedStatement {
+    return this.db.prepare("DELETE FROM auth_tokens WHERE key = ?").bind(`2fa_setup:${userId}`);
+  }
+
+  prepareDeleteUserArtifacts(userId: string): readonly D1PreparedStatement[] {
+    const escapedUserId = escapeLikePattern(userId);
+    const deleteTokensStmt = this.db
+      .prepare(
+        `DELETE FROM auth_tokens
+         WHERE key IN (?, ?, ?, ?)
+            OR key LIKE ? ESCAPE '\\'`,
+      )
+      .bind(
+        `2fa_setup:${userId}`,
+        `verify_email_cd:${userId}`,
+        `reset_pwd_cd:${userId}`,
+        `magic_link_cd:${userId}`,
+        `totp_used:${escapedUserId}:%`,
+      );
+    const deleteCountersStmt = this.db
+      .prepare("DELETE FROM auth_counters WHERE key = ?")
+      .bind(`totp_attempts:${userId}`);
+
+    return [deleteTokensStmt, deleteCountersStmt];
   }
 
   async saveTwoFactorLoginToken(token: string, data: TwoFactorLoginPayload, ttlSeconds = 300): Promise<void> {
@@ -320,20 +370,7 @@ export class TokenRepository {
    * Returns true if the code was newly claimed, or false if already active in the replay window.
    */
   async tryMarkTotpCodeUsed(userId: string, code: string, ttlSeconds = 90): Promise<boolean> {
-    const now = Date.now();
-    const expiresAt = now + ttlSeconds * 1000;
-    const row = await this.db
-      .prepare(
-        `INSERT INTO auth_tokens (key, payload, attempts, expires_at)
-         VALUES (?, '1', 0, ?)
-         ON CONFLICT(key) DO UPDATE SET expires_at = excluded.expires_at
-         WHERE auth_tokens.expires_at <= ?
-         RETURNING key`,
-      )
-      .bind(`totp_used:${userId}:${code}`, expiresAt, now)
-      .first<{ key: string }>();
-
-    return row !== null;
+    return this.tryAcquireCooldown(`totp_used:${userId}:${code}`, ttlSeconds);
   }
 
   async isTotpCodeUsed(userId: string, code: string): Promise<boolean> {
@@ -344,15 +381,32 @@ export class TokenRepository {
     await this.putToken(`totp_used:${userId}:${code}`, "1", ttlSeconds);
   }
 
-  async pruneExpired(): Promise<number> {
+  async pruneExpired(batchSize = 1000, maxBatches = 20): Promise<number> {
+    let totalDeleted = 0;
     try {
-      const result = await this.db.prepare("DELETE FROM auth_tokens WHERE expires_at <= ?").bind(Date.now()).run();
-      return result.meta.changes;
+      for (let i = 0; i < maxBatches; i++) {
+        const result = await this.db
+          .prepare(
+            `DELETE FROM auth_tokens
+             WHERE key IN (
+               SELECT key FROM auth_tokens WHERE expires_at <= ? LIMIT ?
+             )`,
+          )
+          .bind(Date.now(), batchSize)
+          .run();
+
+        const deleted = result.meta.changes;
+        totalDeleted += deleted;
+        if (deleted < batchSize) {
+          break;
+        }
+      }
+      return totalDeleted;
     } catch (error: unknown) {
       if (error instanceof Error) {
         console.error("[TokenRepo] Failed to prune expired tokens:", error.message);
       }
-      return 0;
+      return totalDeleted;
     }
   }
 }

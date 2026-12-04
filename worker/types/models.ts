@@ -34,6 +34,11 @@ export interface SettingRecord {
   readonly is_secret: 0 | 1;
 }
 
+export interface AdminActorContext {
+  readonly ip: string;
+  readonly userAgent: string;
+}
+
 export interface AuditLogEntry {
   readonly userId?: string | null;
   readonly action: string;

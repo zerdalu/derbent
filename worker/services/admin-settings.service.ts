@@ -7,8 +7,8 @@ import {
 } from "@shared/schemas/admin";
 import { clearDynamicConfigCache } from "@worker/middleware/config.middleware";
 import type { AuditLogRepository } from "@worker/repositories/audit-log.repository";
-import type { SettingsRepository } from "@worker/repositories/settings.repository";
-import type { DerbentConfig } from "@worker/types/models";
+import type { SettingMutation, SettingsRepository } from "@worker/repositories/settings.repository";
+import type { AdminActorContext, DerbentConfig } from "@worker/types/models";
 
 const ORDERED_SETTING_KEYS: readonly SettingKey[] = [
   SettingKeys.AppEnv,
@@ -136,8 +136,8 @@ export class AdminSettingsService {
     return response;
   }
 
-  async updateSettings(updates: AdminUpdateSettingsInput, masterKey: string): Promise<void> {
-    let changed = false;
+  async updateSettings(updates: AdminUpdateSettingsInput, masterKey: string, actor?: AdminActorContext): Promise<void> {
+    const mutations: SettingMutation[] = [];
     const updatedKeys: string[] = [];
 
     for (const key of ORDERED_SETTING_KEYS) {
@@ -153,21 +153,22 @@ export class AdminSettingsService {
 
       const trimmed = value?.trim() ?? "";
       if (value === null || trimmed === "") {
-        await this.settingsRepo.delete(key);
-        changed = true;
+        mutations.push({ type: "delete", key });
         updatedKeys.push(key);
       } else {
-        await this.settingsRepo.update(key, trimmed, isSecret, masterKey);
-        changed = true;
+        mutations.push({ type: "upsert", key, value: trimmed, isSecret });
         updatedKeys.push(key);
       }
     }
 
-    if (changed) {
+    if (mutations.length > 0) {
+      await this.settingsRepo.applyMutationsBatch(mutations, masterKey);
       await this.settingsRepo.buildAndCacheConfig(masterKey);
       clearDynamicConfigCache();
       await this.auditLogRepo.log({
         action: "admin_update_settings",
+        ip: actor?.ip,
+        userAgent: actor?.userAgent,
         details: { updatedKeys },
       });
     }

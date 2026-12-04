@@ -293,16 +293,17 @@ export class AuthService {
       throw new AppError("This account has been locked. Please contact support.", 403);
     }
 
-    // If an unverified password registration existed for this email, clear the untrusted password hash
+    // If an unverified password registration existed for this email, clear the untrusted password hash atomically
     if (user.email_verified === 0) {
-      const newVersion = await this.userRepo.updatePassword(user.id, `OAUTH:${provider.toUpperCase()}`);
-      await this.userRepo.markEmailVerified(user.id);
-      if (user.app === "sso") {
-        await this.userRepo.deleteUnverifiedByEmail(normalizedEmail, user.id);
-      } else {
-        await this.userRepo.deleteUnverifiedSsoByEmail(normalizedEmail);
+      const newVersion = await this.userRepo.verifyEmailAndConsolidate(
+        user.id,
+        normalizedEmail,
+        user.app,
+        `OAUTH:${provider.toUpperCase()}`,
+      );
+      if (newVersion !== null) {
+        await this.userTokenVersionRepo.setUserVersion(user.id, newVersion);
       }
-      await this.userTokenVersionRepo.setUserVersion(user.id, newVersion);
       const refreshedUser = await this.userRepo.findById(user.id);
       if (!refreshedUser) {
         throw new AppError("Failed to sync user", 500);
@@ -327,33 +328,58 @@ export class AuthService {
       throw new AppError("Registrations are currently closed for this application.", 403);
     }
 
+    // Derive password hash upfront to equalize timing across existing and new email addresses
+    const phash = await hashPassword(password, this.hashIterations);
+
     const existingSso = await this.userRepo.findByEmailAndApp(normalizedEmail, "sso");
     if (existingSso && existingSso.email_verified === 1) {
-      throw new AppError("An SSO account already exists for this email.", 409);
+      await this.auditLogRepo.log({
+        action: "register_conflict_ignored",
+        userId: existingSso.id,
+        email: normalizedEmail,
+        ip,
+        userAgent,
+        details: { appId, reason: "sso_exists" },
+      });
+      return;
     }
 
     if (appId === "sso" && (await this.userRepo.hasAnyVerifiedAppAccount(normalizedEmail))) {
-      throw new AppError("An app-level account already exists for this email.", 409);
+      await this.auditLogRepo.log({
+        action: "register_conflict_ignored",
+        email: normalizedEmail,
+        ip,
+        userAgent,
+        details: { appId, reason: "verified_app_exists" },
+      });
+      return;
     }
 
     const existingAppUser =
       appId === "sso" ? existingSso : await this.userRepo.findByEmailAndApp(normalizedEmail, appId);
 
     if (existingAppUser) {
-      if (existingAppUser.email_verified === 1) {
-        throw new AppError("Account already exists for this app.", 409);
+      if (existingAppUser.email_verified === 1 || existingAppUser.is_locked === 1) {
+        await this.auditLogRepo.log({
+          action: "register_conflict_ignored",
+          userId: existingAppUser.id,
+          email: normalizedEmail,
+          ip,
+          userAgent,
+          details: {
+            appId,
+            reason: existingAppUser.is_locked === 1 ? "account_locked" : "already_verified",
+          },
+        });
+        return;
       }
 
-      if (existingAppUser.is_locked === 1) {
-        throw new AppError("This account has been locked. Please contact support.", 403);
-      }
-
-      if (await this.tokenRepo.isVerificationEmailOnCooldown(existingAppUser.id)) {
-        throw new AppError("A verification email was recently sent. Please wait a minute and try again.", 429);
+      const acquiredCooldown = await this.tokenRepo.tryAcquireVerificationEmailCooldown(existingAppUser.id, 60);
+      if (!acquiredCooldown) {
+        return;
       }
 
       // Bind the new password hash to the verification token rather than overwriting users.phash prior to email confirmation
-      const phash = await hashPassword(password, this.hashIterations);
       const token = crypto.randomUUID();
       await this.tokenRepo.saveEmailVerificationToken(
         token,
@@ -365,9 +391,11 @@ export class AuthService {
 
       try {
         await this.emailService.sendVerificationEmail(normalizedEmail, token, appId, redirect);
-        await this.tokenRepo.setVerificationEmailCooldown(existingAppUser.id, 60);
       } catch (error: unknown) {
-        await this.tokenRepo.deleteEmailVerificationToken(token);
+        await Promise.allSettled([
+          this.tokenRepo.releaseVerificationEmailCooldown(existingAppUser.id),
+          this.tokenRepo.deleteEmailVerificationToken(token),
+        ]);
         throw error;
       }
 
@@ -382,7 +410,6 @@ export class AuthService {
       return;
     }
 
-    const phash = await hashPassword(password, this.hashIterations);
     const userId = generateUUIDv7();
 
     try {
@@ -400,9 +427,14 @@ export class AuthService {
       });
     } catch (error: unknown) {
       if (isUniqueConstraintError(error)) {
-        throw new AppError("Account already exists for this app.", 409);
+        return;
       }
       throw error;
+    }
+
+    const acquiredCooldown = await this.tokenRepo.tryAcquireVerificationEmailCooldown(userId, 60);
+    if (!acquiredCooldown) {
+      return;
     }
 
     const token = crypto.randomUUID();
@@ -410,10 +442,12 @@ export class AuthService {
 
     try {
       await this.emailService.sendVerificationEmail(normalizedEmail, token, appId, redirect);
-      await this.tokenRepo.setVerificationEmailCooldown(userId, 60);
     } catch (error: unknown) {
-      await this.tokenRepo.deleteEmailVerificationToken(token);
-      await this.userRepo.delete(userId);
+      await Promise.allSettled([
+        this.tokenRepo.releaseVerificationEmailCooldown(userId),
+        this.tokenRepo.deleteEmailVerificationToken(token),
+        this.userRepo.delete(userId),
+      ]);
       throw error;
     }
 
@@ -440,7 +474,8 @@ export class AuthService {
       return;
     }
 
-    if (await this.tokenRepo.isVerificationEmailOnCooldown(user.id)) {
+    const acquiredCooldown = await this.tokenRepo.tryAcquireVerificationEmailCooldown(user.id, 60);
+    if (!acquiredCooldown) {
       return;
     }
 
@@ -449,9 +484,11 @@ export class AuthService {
 
     try {
       await this.emailService.sendVerificationEmail(user.email, token, appId, redirect);
-      await this.tokenRepo.setVerificationEmailCooldown(user.id, 60);
     } catch (error: unknown) {
-      await this.tokenRepo.deleteEmailVerificationToken(token);
+      await Promise.allSettled([
+        this.tokenRepo.releaseVerificationEmailCooldown(user.id),
+        this.tokenRepo.deleteEmailVerificationToken(token),
+      ]);
       throw error;
     }
 
@@ -491,16 +528,14 @@ export class AuthService {
 
     await assertNoVerifiedAccountConflict(this.userRepo, user);
 
-    if (tokenData.pendingPhash) {
-      const newVersion = await this.userRepo.updatePassword(user.id, tokenData.pendingPhash);
+    const newVersion = await this.userRepo.verifyEmailAndConsolidate(
+      user.id,
+      user.email,
+      user.app,
+      tokenData.pendingPhash,
+    );
+    if (newVersion !== null) {
       await this.userTokenVersionRepo.setUserVersion(user.id, newVersion);
-    }
-
-    await this.userRepo.markEmailVerified(user.id);
-    if (user.app === "sso") {
-      await this.userRepo.deleteUnverifiedByEmail(user.email, user.id);
-    } else {
-      await this.userRepo.deleteUnverifiedSsoByEmail(user.email);
     }
 
     await this.auditLogRepo.log({

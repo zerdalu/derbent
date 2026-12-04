@@ -1,6 +1,9 @@
 import type { DerbentConfig } from "@worker/types/models";
 import type { CookieOptions } from "hono/utils/cookie";
 
+const DEFAULT_MAX_COOKIE_VALUES = 4;
+const MAX_COOKIE_HEADER_PAIRS = 64;
+
 export function buildCookieOptions(config: DerbentConfig, maxAge?: number): CookieOptions {
   const isProd = config.APP_ENV === "production";
 
@@ -23,7 +26,7 @@ export function buildCookieOptions(config: DerbentConfig, maxAge?: number): Cook
 }
 
 /**
- * Builds host-only cookie options (omitting Domain) for OAuth state/PKCE cookies
+ * Builds host-only cookie options (omitting Domain) for OAuth state/PKCE and pre-2FA cookies
  * so sibling subdomains cannot read or overwrite them.
  */
 export function buildHostCookieOptions(config: DerbentConfig, maxAge?: number): CookieOptions {
@@ -43,14 +46,25 @@ export function buildHostCookieOptions(config: DerbentConfig, maxAge?: number): 
   return options;
 }
 
-export function parseCookieHeaderAll(cookieHeader: string, targetName: string): readonly string[] {
-  if (!cookieHeader) {
+export function parseCookieHeaderAll(
+  cookieHeader: string,
+  targetName: string,
+  maxValues = DEFAULT_MAX_COOKIE_VALUES,
+): readonly string[] {
+  if (!cookieHeader || maxValues <= 0) {
     return [];
   }
 
   const values: string[] = [];
   const pairs = cookieHeader.split(";");
-  for (const pair of pairs) {
+  const pairLimit = Math.min(pairs.length, MAX_COOKIE_HEADER_PAIRS);
+
+  for (let i = 0; i < pairLimit; i++) {
+    const pair = pairs[i];
+    if (!pair) {
+      continue;
+    }
+
     const eqIndex = pair.indexOf("=");
     if (eqIndex === -1) {
       continue;
@@ -75,6 +89,9 @@ export function parseCookieHeaderAll(cookieHeader: string, targetName: string): 
 
     if (!values.includes(decoded)) {
       values.push(decoded);
+      if (values.length >= maxValues) {
+        break;
+      }
     }
   }
 
@@ -82,6 +99,6 @@ export function parseCookieHeaderAll(cookieHeader: string, targetName: string): 
 }
 
 export function parseCookieHeader(cookieHeader: string, targetName: string): string | null {
-  const matches = parseCookieHeaderAll(cookieHeader, targetName);
+  const matches = parseCookieHeaderAll(cookieHeader, targetName, 1);
   return matches[0] ?? null;
 }

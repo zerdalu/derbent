@@ -83,7 +83,8 @@ export class AuthPasswordService {
       return;
     }
 
-    if (await this.tokenRepo.isPasswordResetOnCooldown(user.id)) {
+    const acquiredCooldown = await this.tokenRepo.tryAcquirePasswordResetCooldown(user.id, 60);
+    if (!acquiredCooldown) {
       return;
     }
 
@@ -92,9 +93,11 @@ export class AuthPasswordService {
 
     try {
       await this.emailService.sendPasswordResetEmail(user.email, token);
-      await this.tokenRepo.setPasswordResetCooldown(user.id, 60);
     } catch (error: unknown) {
-      await this.tokenRepo.deletePasswordResetToken(token);
+      await Promise.allSettled([
+        this.tokenRepo.releasePasswordResetCooldown(user.id),
+        this.tokenRepo.deletePasswordResetToken(token),
+      ]);
       throw error;
     }
   }
@@ -137,16 +140,14 @@ export class AuthPasswordService {
     }
 
     const phash = await hashPassword(newPassword, this.hashIterations);
-    const newVersion = await this.userRepo.updatePassword(user.id, phash);
+    let newVersion: number;
 
     // Completing password reset via an email token proves email ownership
     if (user.email_verified === 0) {
-      await this.userRepo.markEmailVerified(user.id);
-      if (user.app === "sso") {
-        await this.userRepo.deleteUnverifiedByEmail(user.email, user.id);
-      } else {
-        await this.userRepo.deleteUnverifiedSsoByEmail(user.email);
-      }
+      const consolidatedVersion = await this.userRepo.verifyEmailAndConsolidate(user.id, user.email, user.app, phash);
+      newVersion = consolidatedVersion ?? user.token_version + 1;
+    } else {
+      newVersion = await this.userRepo.updatePassword(user.id, phash);
     }
 
     await this.userTokenVersionRepo.setUserVersion(user.id, newVersion);

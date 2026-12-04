@@ -44,7 +44,7 @@ export function App(): ReactElement {
     case "/verify-magic-link":
       return <VerifyMagicLinkPage key={nonTokenSearchKey} />;
     case "/2fa/verify":
-      return <TwoFactorVerifyPage key={nonTokenSearchKey} />;
+      return <TwoFactorVerifyPage key={location.search} />;
     case "/2fa/setup":
       return <TwoFactorSetupPage key={location.search} />;
     default:

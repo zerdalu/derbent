@@ -4,6 +4,10 @@ import * as v from "valibot";
 
 const ConfigMapSchema = v.record(v.string(), v.string());
 
+export type SettingMutation =
+  | { readonly type: "upsert"; readonly key: string; readonly value: string; readonly isSecret: boolean }
+  | { readonly type: "delete"; readonly key: string };
+
 export class SettingsRepository {
   private readonly cacheKey = "derbent_config_cache";
   private readonly db: D1Database;
@@ -20,7 +24,7 @@ export class SettingsRepository {
   }
 
   async update(key: string, value: string, isSecret: boolean, masterKey?: string): Promise<void> {
-    const storedValue = isSecret && masterKey ? await encryptSecret(value, masterKey) : value;
+    const storedValue = isSecret ? await encryptSecret(value, masterKey ?? "") : value;
     await this.db
       .prepare(
         `INSERT INTO settings (key, value, is_secret)
@@ -33,6 +37,32 @@ export class SettingsRepository {
 
   async delete(key: string): Promise<void> {
     await this.db.prepare("DELETE FROM settings WHERE key = ?").bind(key).run();
+  }
+
+  async applyMutationsBatch(mutations: readonly SettingMutation[], masterKey: string): Promise<void> {
+    if (mutations.length === 0) {
+      return;
+    }
+
+    const statements: D1PreparedStatement[] = [];
+    for (const mutation of mutations) {
+      if (mutation.type === "delete") {
+        statements.push(this.db.prepare("DELETE FROM settings WHERE key = ?").bind(mutation.key));
+      } else {
+        const storedValue = mutation.isSecret ? await encryptSecret(mutation.value, masterKey) : mutation.value;
+        statements.push(
+          this.db
+            .prepare(
+              `INSERT INTO settings (key, value, is_secret)
+               VALUES (?, ?, ?)
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value, is_secret = excluded.is_secret`,
+            )
+            .bind(mutation.key, storedValue, mutation.isSecret ? 1 : 0),
+        );
+      }
+    }
+
+    await this.db.batch(statements);
   }
 
   async getCachedConfig(masterKey: string): Promise<Record<string, string> | null> {

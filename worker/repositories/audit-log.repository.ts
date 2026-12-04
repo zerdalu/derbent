@@ -7,19 +7,22 @@ export class AuditLogRepository {
     this.db = db;
   }
 
+  prepareLog(entry: AuditLogEntry): D1PreparedStatement {
+    return this.db
+      .prepare("INSERT INTO audit_logs (user_id, action, email, ip, user_agent, details) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(
+        entry.userId ?? null,
+        entry.action,
+        entry.email ?? null,
+        entry.ip ?? null,
+        entry.userAgent ?? null,
+        entry.details ? JSON.stringify(entry.details) : null,
+      );
+  }
+
   async log(entry: AuditLogEntry): Promise<void> {
     try {
-      await this.db
-        .prepare("INSERT INTO audit_logs (user_id, action, email, ip, user_agent, details) VALUES (?, ?, ?, ?, ?, ?)")
-        .bind(
-          entry.userId ?? null,
-          entry.action,
-          entry.email ?? null,
-          entry.ip ?? null,
-          entry.userAgent ?? null,
-          entry.details ? JSON.stringify(entry.details) : null,
-        )
-        .run();
+      await this.prepareLog(entry).run();
     } catch (error: unknown) {
       if (error instanceof Error) {
         console.error("[AuditLog] Failed to write log:", error.message);
@@ -27,21 +30,54 @@ export class AuditLogRepository {
     }
   }
 
-  async prune(daysToKeep = 30): Promise<number> {
+  async prune(daysToKeep = 30, batchSize = 1000, maxBatches = 20): Promise<number> {
     const safeDays = Math.max(1, Math.trunc(daysToKeep));
-    try {
-      const result = await this.db
-        .prepare("DELETE FROM audit_logs WHERE created_at < datetime('now', ?)")
-        .bind(`-${safeDays} days`)
-        .run();
+    const cutoffModifier = `-${safeDays} days`;
+    let totalDeleted = 0;
 
-      return result.meta.changes;
+    try {
+      for (let i = 0; i < maxBatches; i++) {
+        const result = await this.db
+          .prepare(
+            `DELETE FROM audit_logs
+             WHERE id IN (
+               SELECT id FROM audit_logs WHERE created_at < datetime('now', ?) LIMIT ?
+             )`,
+          )
+          .bind(cutoffModifier, batchSize)
+          .run();
+
+        const deleted = result.meta.changes;
+        totalDeleted += deleted;
+        if (deleted < batchSize) {
+          break;
+        }
+      }
+
+      return totalDeleted;
     } catch (error: unknown) {
       if (error instanceof Error) {
         console.error("[AuditLog] Failed to prune logs:", error.message);
       }
-      return 0;
+      return totalDeleted;
     }
+  }
+
+  prepareAnonymizeByUserId(userId: string, email?: string): D1PreparedStatement {
+    if (email) {
+      const normalizedEmail = email.trim().toLowerCase();
+      return this.db
+        .prepare(
+          "UPDATE audit_logs SET user_id = '[DELETED_USER]', email = NULL, ip = NULL, user_agent = NULL, details = NULL WHERE user_id = ? OR (user_id IS NULL AND email = ?)",
+        )
+        .bind(userId, normalizedEmail);
+    }
+
+    return this.db
+      .prepare(
+        "UPDATE audit_logs SET user_id = '[DELETED_USER]', email = NULL, ip = NULL, user_agent = NULL, details = NULL WHERE user_id = ?",
+      )
+      .bind(userId);
   }
 
   /**
@@ -49,23 +85,7 @@ export class AuditLogRepository {
    */
   async anonymizeByUserId(userId: string, email?: string): Promise<void> {
     try {
-      if (email) {
-        const normalizedEmail = email.trim().toLowerCase();
-        await this.db
-          .prepare(
-            "UPDATE audit_logs SET user_id = '[DELETED_USER]', email = NULL, ip = NULL, user_agent = NULL, details = NULL WHERE user_id = ? OR (user_id IS NULL AND email = ?)",
-          )
-          .bind(userId, normalizedEmail)
-          .run();
-        return;
-      }
-
-      await this.db
-        .prepare(
-          "UPDATE audit_logs SET user_id = '[DELETED_USER]', email = NULL, ip = NULL, user_agent = NULL, details = NULL WHERE user_id = ?",
-        )
-        .bind(userId)
-        .run();
+      await this.prepareAnonymizeByUserId(userId, email).run();
     } catch (error: unknown) {
       if (error instanceof Error) {
         console.error("[AuditLog] Failed to anonymize logs for user:", error.message);

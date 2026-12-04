@@ -23,8 +23,6 @@ import { HTTPException } from "hono/http-exception";
 import { secureHeaders } from "hono/secure-headers";
 import * as v from "valibot";
 
-const app = new Hono<HonoEnv>();
-
 function resolveHttpErrorCode(status: number): string {
   switch (status) {
     case 400:
@@ -46,30 +44,80 @@ function resolveHttpErrorCode(status: number): string {
   }
 }
 
-app.use(
-  "*",
-  secureHeaders({
-    xFrameOptions: "DENY",
-    referrerPolicy: "strict-origin-when-cross-origin",
-    contentSecurityPolicy: {
-      defaultSrc: ["'none'"],
-      baseUri: ["'none'"],
-      formAction: ["'self'"],
-      frameAncestors: ["'none'"],
-      objectSrc: ["'none'"],
-    },
-  }),
-);
-app.use("*", configMiddleware());
+function attachCoreMiddleware(router: Hono<HonoEnv>): void {
+  router.use(
+    "*",
+    secureHeaders({
+      xFrameOptions: "DENY",
+      referrerPolicy: "strict-origin-when-cross-origin",
+      contentSecurityPolicy: {
+        defaultSrc: ["'none'"],
+        baseUri: ["'none'"],
+        formAction: ["'self'"],
+        frameAncestors: ["'none'"],
+        objectSrc: ["'none'"],
+      },
+    }),
+  );
+  router.use("*", configMiddleware());
 
-app.use("*", async (c, next) => {
-  const services = createRuntimeServices(c.env, c.get("config"));
-  c.set("logger", services.logger);
-  c.set("appRepo", services.appRepo);
-  c.set("authService", services.authService);
-  c.set("adminService", services.adminService);
-  await next();
-});
+  router.use("*", async (c, next) => {
+    const services = createRuntimeServices(c.env, c.get("config"));
+    c.set("logger", services.logger);
+    c.set("appRepo", services.appRepo);
+    c.set("authService", services.authService);
+    c.set("adminService", services.adminService);
+    await next();
+  });
+}
+
+function attachErrorHandlers(router: Hono<HonoEnv>): void {
+  router.notFound((c): Response => {
+    const notFoundResponse: ApiResponse<never> = {
+      success: false,
+      error: {
+        code: "NOT_FOUND",
+        message: "The requested edge endpoint was not found",
+      },
+    };
+    return c.json(notFoundResponse, 404);
+  });
+
+  router.onError((err, c): Response => {
+    if (err instanceof HTTPException) {
+      if (err.res) {
+        return err.getResponse();
+      }
+
+      const isServerError = err.status >= 500;
+      if (isServerError) {
+        console.error("Worker HTTP error:", err);
+      }
+
+      const httpErrorResponse: ApiResponse<never> = {
+        success: false,
+        error: {
+          code: resolveHttpErrorCode(err.status),
+          message: isServerError ? "An internal server error occurred" : err.message || "Request failed",
+        },
+      };
+      return c.json(httpErrorResponse, err.status);
+    }
+
+    console.error("Worker error:", err);
+    const errorResponse: ApiResponse<never> = {
+      success: false,
+      error: {
+        code: "INTERNAL_ERROR",
+        message: "An internal server error occurred",
+      },
+    };
+    return c.json(errorResponse, 500);
+  });
+}
+
+const app = new Hono<HonoEnv>();
+attachCoreMiddleware(app);
 
 app.get("/api/health", (c): Response => {
   const successResponse: ApiResponse<HealthData> = {
@@ -86,8 +134,8 @@ app.get("/api/health", (c): Response => {
 const authApiRoutes = new Hono<HonoEnv>();
 authApiRoutes.use("*", csrfProtection());
 
-authApiRoutes.get("/dashboard", (c) => AuthHandler.getDashboard(c));
-authApiRoutes.get("/context", (c) => AuthHandler.getAuthContext(c));
+authApiRoutes.get("/dashboard", rateLimit(), (c) => AuthHandler.getDashboard(c));
+authApiRoutes.get("/context", rateLimit(), (c) => AuthHandler.getAuthContext(c));
 
 authApiRoutes.post("/login", rateLimit(), (c) => AuthHandler.login(c));
 authApiRoutes.post("/register", rateLimit(), (c) => AuthHandler.register(c));
@@ -103,7 +151,7 @@ authApiRoutes.post("/change-password", rateLimit(), (c) => AuthPasswordHandler.c
 authApiRoutes.post("/magic-link/request", rateLimit(), (c) => AuthMagicLinkHandler.requestMagicLink(c));
 authApiRoutes.post("/magic-link/verify", rateLimit(), (c) => AuthMagicLinkHandler.verifyMagicLink(c));
 
-authApiRoutes.get("/2fa/setup", (c) => AuthTwoFactorHandler.getTwoFactorSetup(c));
+authApiRoutes.get("/2fa/setup", rateLimit(), (c) => AuthTwoFactorHandler.getTwoFactorSetup(c));
 authApiRoutes.post("/2fa/enable", rateLimit(), (c) => AuthTwoFactorHandler.enableTwoFactor(c));
 authApiRoutes.post("/2fa/disable", rateLimit(), (c) => AuthTwoFactorHandler.disableTwoFactor(c));
 authApiRoutes.post("/2fa/verify", rateLimit(), (c) => AuthTwoFactorHandler.verifyTwoFactorLogin(c));
@@ -116,7 +164,13 @@ app.get("/auth/github/callback", rateLimit(), (c) => OAuthHandler.handleGitHubCa
 app.get("/auth/google", rateLimit(), (c) => OAuthHandler.handleGoogleLogin(c));
 app.get("/auth/google/callback", rateLimit(), (c) => OAuthHandler.handleGoogleCallback(c));
 
-// Admin Dashboard API Routes (failed auth attempts are rate-limited inside adminAuth)
+attachErrorHandlers(app);
+
+// Internal Admin Dashboard API Router (unreachable from the public internet in production;
+// accessed via Cloudflare Service Binding `adminFetch()` or internal `auth.internal` binding fetch)
+const adminApp = new Hono<HonoEnv>();
+attachCoreMiddleware(adminApp);
+
 const adminRoutes = new Hono<HonoEnv>();
 adminRoutes.use("*", adminAuth());
 
@@ -142,50 +196,33 @@ adminRoutes.post("/users/:id/lock", (c) => AdminUserHandler.lockAccount(c));
 adminRoutes.get("/audit-logs", (c) => AdminHandler.getAuditLogs(c));
 adminRoutes.get("/users/:id/audit-logs", (c) => AdminUserHandler.getUserAuditLogs(c));
 
-app.route("/api/admin", adminRoutes);
+adminApp.route("/api/admin", adminRoutes);
+attachErrorHandlers(adminApp);
 
-app.notFound((c): Response => {
-  const notFoundResponse: ApiResponse<never> = {
-    success: false,
-    error: {
-      code: "NOT_FOUND",
-      message: "The requested edge endpoint was not found",
-    },
-  };
-  return c.json(notFoundResponse, 404);
-});
-
-app.onError((err, c): Response => {
-  if (err instanceof HTTPException) {
-    if (err.res) {
-      return err.getResponse();
-    }
-
-    const isServerError = err.status >= 500;
-    if (isServerError) {
-      console.error("Worker HTTP error:", err);
-    }
-
-    const httpErrorResponse: ApiResponse<never> = {
-      success: false,
-      error: {
-        code: resolveHttpErrorCode(err.status),
-        message: isServerError ? "An internal server error occurred" : err.message || "Request failed",
-      },
-    };
-    return c.json(httpErrorResponse, err.status);
+function isInternalServiceBindingAdminFetch(request: Request, env: CloudflareBindings): boolean {
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(request.url);
+  } catch {
+    return false;
   }
 
-  console.error("Worker error:", err);
-  const errorResponse: ApiResponse<never> = {
-    success: false,
-    error: {
-      code: "INTERNAL_ERROR",
-      message: "An internal server error occurred",
-    },
-  };
-  return c.json(errorResponse, 500);
-});
+  if (!parsedUrl.pathname.startsWith("/api/admin")) {
+    return false;
+  }
+
+  if (env.APP_ENV === "development") {
+    return true;
+  }
+
+  // Public edge HTTP traffic through Cloudflare always carries cf-ray / cf-connecting-ip
+  // and hits the configured public custom domain rather than an internal binding hostname.
+  if (request.headers.has("cf-ray") || request.headers.has("cf-connecting-ip")) {
+    return false;
+  }
+
+  return parsedUrl.hostname === "auth.internal" || parsedUrl.hostname === "derbent.internal";
+}
 
 function resolveSessionCookies(cookieHeader: string, appId: string): readonly string[] {
   const candidates: string[] = [];
@@ -204,11 +241,22 @@ function resolveSessionCookies(cookieHeader: string, appId: string): readonly st
   return candidates;
 }
 
-export { app };
+export { adminApp, app };
 
 export default class DerbentWorker extends WorkerEntrypoint<CloudflareBindings> {
   async fetch(request: Request): Promise<Response> {
+    if (isInternalServiceBindingAdminFetch(request, this.env)) {
+      return adminApp.fetch(request, this.env, this.ctx);
+    }
     return app.fetch(request, this.env, this.ctx);
+  }
+
+  /**
+   * Internal Service Binding RPC entrypoint for the Admin Dashboard Worker.
+   * Unreachable from the public HTTP internet; requires Bearer DERBENT_API_KEY authentication.
+   */
+  async adminFetch(request: Request): Promise<Response> {
+    return adminApp.fetch(request, this.env, this.ctx);
   }
 
   async scheduled(controller: ScheduledController): Promise<void> {

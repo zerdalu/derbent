@@ -15,6 +15,13 @@ export class UserRepository {
     return email.trim().toLowerCase();
   }
 
+  async executeBatch(statements: readonly D1PreparedStatement[]): Promise<void> {
+    if (statements.length === 0) {
+      return;
+    }
+    await this.db.batch([...statements]);
+  }
+
   async findById(id: string): Promise<UserRecord | null> {
     return await this.db.prepare("SELECT * FROM users WHERE id = ?").bind(id).first<UserRecord>();
   }
@@ -82,6 +89,48 @@ export class UserRepository {
       .run();
   }
 
+  /**
+   * Atomically marks an account email as verified (optionally updating phash + token_version)
+   * and deletes conflicting unverified rows in a single D1 batch transaction.
+   */
+  async verifyEmailAndConsolidate(
+    userId: string,
+    email: string,
+    app: string,
+    pendingPhash?: string,
+  ): Promise<number | null> {
+    const normalizedEmail = this.normalizeEmail(email);
+    const cleanupStmt =
+      app === "sso"
+        ? this.db
+            .prepare("DELETE FROM users WHERE email = ? AND email_verified = 0 AND id != ?")
+            .bind(normalizedEmail, userId)
+        : this.db
+            .prepare("DELETE FROM users WHERE email = ? AND app = 'sso' AND email_verified = 0")
+            .bind(normalizedEmail);
+
+    if (pendingPhash !== undefined) {
+      const updateStmt = this.db
+        .prepare(
+          "UPDATE users SET phash = ?, email_verified = 1, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING token_version",
+        )
+        .bind(pendingPhash, userId);
+
+      const [updateResult] = await this.db.batch<{ token_version: number }>([updateStmt, cleanupStmt]);
+      const newVersion = updateResult?.results?.[0]?.token_version;
+      if (newVersion === undefined) {
+        throw new Error("User not found during verification password update");
+      }
+      return newVersion;
+    }
+
+    const verifyStmt = this.db
+      .prepare("UPDATE users SET email_verified = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+      .bind(userId);
+    await this.db.batch([verifyStmt, cleanupStmt]);
+    return null;
+  }
+
   async create(user: Omit<UserRecord, "created_at" | "updated_at">): Promise<void> {
     await this.db
       .prepare(
@@ -108,6 +157,20 @@ export class UserRepository {
       .prepare("UPDATE users SET is_locked = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
       .bind(locked ? 1 : 0, userId)
       .run();
+  }
+
+  async lockAndIncrementTokenVersion(userId: string): Promise<number> {
+    const result = await this.db
+      .prepare(
+        "UPDATE users SET is_locked = 1, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING token_version",
+      )
+      .bind(userId)
+      .first<{ token_version: number }>();
+
+    if (!result) {
+      throw new Error("User not found during account lock");
+    }
+    return result.token_version;
   }
 
   async markEmailVerified(userId: string): Promise<void> {
@@ -168,6 +231,35 @@ export class UserRepository {
       .run();
   }
 
+  prepareDisableTwoFactorAndIncrementVersion(userId: string): D1PreparedStatement {
+    return this.db
+      .prepare(
+        "UPDATE users SET two_factor_secret = NULL, two_factor_enabled = 0, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING token_version",
+      )
+      .bind(userId);
+  }
+
+  async disableTwoFactorAndIncrementVersion(
+    userId: string,
+    extraStatements: readonly D1PreparedStatement[] = [],
+  ): Promise<number> {
+    const updateStmt = this.prepareDisableTwoFactorAndIncrementVersion(userId);
+    if (extraStatements.length === 0) {
+      const result = await updateStmt.first<{ token_version: number }>();
+      if (!result) {
+        throw new Error("User not found during 2FA disable");
+      }
+      return result.token_version;
+    }
+
+    const [updateResult] = await this.db.batch<{ token_version: number }>([updateStmt, ...extraStatements]);
+    const newVersion = updateResult?.results?.[0]?.token_version;
+    if (newVersion === undefined) {
+      throw new Error("User not found during 2FA disable");
+    }
+    return newVersion;
+  }
+
   async findMany(limit: number, offset: number, search?: string): Promise<readonly UserRecord[]> {
     let query = "SELECT * FROM users";
     const params: (string | number)[] = [];
@@ -216,6 +308,7 @@ export class UserRepository {
   async update(
     id: string,
     data: Partial<Pick<UserRecord, "metadata" | "email_verified" | "app">>,
+    incrementVersion = false,
   ): Promise<UserRecord | null> {
     const updates: string[] = [];
     const params: (string | number)[] = [];
@@ -232,6 +325,9 @@ export class UserRepository {
       updates.push("app = ?");
       params.push(data.app);
     }
+    if (incrementVersion) {
+      updates.push("token_version = token_version + 1");
+    }
 
     if (updates.length > 0) {
       params.push(id);
@@ -245,8 +341,12 @@ export class UserRepository {
     return this.findById(id);
   }
 
+  prepareDelete(id: string): D1PreparedStatement {
+    return this.db.prepare("DELETE FROM users WHERE id = ?").bind(id);
+  }
+
   async delete(id: string): Promise<void> {
-    await this.db.prepare("DELETE FROM users WHERE id = ?").bind(id).run();
+    await this.prepareDelete(id).run();
   }
 
   async getDashboardStats(): Promise<{

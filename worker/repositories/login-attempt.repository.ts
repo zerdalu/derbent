@@ -30,8 +30,8 @@ export class LoginAttemptRepository {
     return row && Number.isSafeInteger(row.count) && row.count > 0 ? row.count : 0;
   }
 
-  private async incrementKey(key: string, now: number, expiresAt: number): Promise<number> {
-    const row = await this.db
+  private prepareIncrementKey(key: string, now: number, expiresAt: number): D1PreparedStatement {
+    return this.db
       .prepare(
         `INSERT INTO auth_counters (key, count, expires_at)
          VALUES (?, 1, ?)
@@ -40,10 +40,7 @@ export class LoginAttemptRepository {
            expires_at = CASE WHEN auth_counters.expires_at <= ? THEN excluded.expires_at ELSE auth_counters.expires_at END
          RETURNING count`,
       )
-      .bind(key, expiresAt, now, now)
-      .first<{ count: number }>();
-
-    return row?.count ?? 1;
+      .bind(key, expiresAt, now, now);
   }
 
   async getAttempts(email: string, ip: string): Promise<number> {
@@ -56,22 +53,41 @@ export class LoginAttemptRepository {
 
   async getAttemptCounts(email: string, ip: string): Promise<LoginAttemptCounts> {
     const now = Date.now();
-    const [ipAttempts, emailAttempts] = await Promise.all([
-      this.readActiveCount(this.getKey(email, ip), now),
-      this.readActiveCount(this.getEmailKey(email), now),
-    ]);
+    const ipKey = this.getKey(email, ip);
+    const emailKey = this.getEmailKey(email);
+
+    const { results } = await this.db
+      .prepare("SELECT key, count FROM auth_counters WHERE key IN (?, ?) AND expires_at > ?")
+      .bind(ipKey, emailKey, now)
+      .all<{ key: string; count: number }>();
+
+    let ipAttempts = 0;
+    let emailAttempts = 0;
+
+    for (const row of results || []) {
+      const safeCount = Number.isSafeInteger(row.count) && row.count > 0 ? row.count : 0;
+      if (row.key === ipKey) {
+        ipAttempts = safeCount;
+      } else if (row.key === emailKey) {
+        emailAttempts = safeCount;
+      }
+    }
+
     return { ipAttempts, emailAttempts };
   }
 
   async incrementAttempts(email: string, ip: string, ttlSeconds = 900): Promise<LoginAttemptCounts> {
     const now = Date.now();
     const expiresAt = now + ttlSeconds * 1000;
-    const [ipAttempts, emailAttempts] = await Promise.all([
-      this.incrementKey(this.getKey(email, ip), now, expiresAt),
-      this.incrementKey(this.getEmailKey(email), now, expiresAt),
-    ]);
+    const ipStmt = this.prepareIncrementKey(this.getKey(email, ip), now, expiresAt);
+    const emailStmt = this.prepareIncrementKey(this.getEmailKey(email), now, expiresAt);
 
-    return { ipAttempts, emailAttempts };
+    const [ipResult, emailResult] = await this.db.batch<{ count: number }>([ipStmt, emailStmt]);
+
+    return {
+      ipAttempts: ipResult?.results?.[0]?.count ?? 1,
+      emailAttempts: emailResult?.results?.[0]?.count ?? 1,
+    };
   }
 
   async clearIpAttempts(email: string, ip: string): Promise<void> {
@@ -85,15 +101,32 @@ export class LoginAttemptRepository {
       .run();
   }
 
-  async pruneExpired(): Promise<number> {
+  async pruneExpired(batchSize = 1000, maxBatches = 20): Promise<number> {
+    let totalDeleted = 0;
     try {
-      const result = await this.db.prepare("DELETE FROM auth_counters WHERE expires_at <= ?").bind(Date.now()).run();
-      return result.meta.changes;
+      for (let i = 0; i < maxBatches; i++) {
+        const result = await this.db
+          .prepare(
+            `DELETE FROM auth_counters
+             WHERE key IN (
+               SELECT key FROM auth_counters WHERE expires_at <= ? LIMIT ?
+             )`,
+          )
+          .bind(Date.now(), batchSize)
+          .run();
+
+        const deleted = result.meta.changes;
+        totalDeleted += deleted;
+        if (deleted < batchSize) {
+          break;
+        }
+      }
+      return totalDeleted;
     } catch (error: unknown) {
       if (error instanceof Error) {
         console.error("[LoginAttemptRepo] Failed to prune expired counters:", error.message);
       }
-      return 0;
+      return totalDeleted;
     }
   }
 }
