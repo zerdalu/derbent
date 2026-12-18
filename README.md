@@ -62,12 +62,12 @@ pnpm exec cf d1 migrations apply d9333fd0-9027-4adf-9dc3-e63cbf92b8d1 --local
 
 Non-secret environment bindings (`APP_ENV`, `LOG_LEVEL`, `BASE_URL`, `COOKIE_DOMAIN`) switch automatically between development and production via `mode` in `cloudflare.config.ts` (`cf dev` runs in `"development"` mode; `cf build` / `cf deploy` run in `"production"` mode).
 
-Local `.dev.vars` secrets (`bindings.secret()` entries) are kept outside the repository and loaded via Vite's `envDir` from `${XDG_CONFIG_HOME:-~/.config}/gib-secrets/derbent/.dev.vars` (for production, see [Production Secrets & Key Rotation](#5-production-secrets--key-rotation)):
+Local `.dev.vars` secrets (`bindings.secret()` entries) are kept outside the repository and loaded via Vite's `envDir` (`tools/secrets.ts`) from `~/.esrar/derbent/.dev.vars` (for production, see [Production Secrets & Key Rotation](#5-production-secrets--key-rotation)):
 
 ```bash
-SECRETS_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/gib-secrets/derbent"
+SECRETS_DIR="$HOME/.esrar/derbent"
 mkdir -p "$SECRETS_DIR"
-chmod 700 "${XDG_CONFIG_HOME:-$HOME/.config}/gib-secrets" "$SECRETS_DIR"
+chmod 700 "$HOME/.esrar" "$SECRETS_DIR"
 touch "$SECRETS_DIR/.dev.vars"
 chmod 600 "$SECRETS_DIR/.dev.vars"
 ```
@@ -194,7 +194,7 @@ pnpm run deploy
 
 #### Step 5: Update local development secrets
 
-Generate separate local values (never reuse production secrets) in `${XDG_CONFIG_HOME:-~/.config}/gib-secrets/derbent/.dev.vars`.
+Generate separate local values (never reuse production secrets) in `~/.esrar/derbent/.dev.vars`.
 
 #### Retiring an old encryption key
 
