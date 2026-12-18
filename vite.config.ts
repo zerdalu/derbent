@@ -3,9 +3,9 @@ import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import babel from "@rolldown/plugin-babel";
 import { cloudflare } from "@cloudflare/vite-plugin";
 import tailwindcss from "@tailwindcss/vite";
-import { resolveSecretsDir } from "./tools/secrets.ts";
+import { resolveSecretsEnvDir } from "./tools/secrets.ts";
 
-const envDir = resolveSecretsDir();
+const envDir = resolveSecretsEnvDir();
 
 // https://vite.dev/config/
 export default defineConfig({
