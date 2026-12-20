@@ -13,6 +13,8 @@ export const SettingKeys = {
   AppName: "APP_NAME",
   BaseUrl: "BASE_URL",
   CookieDomain: "COOKIE_DOMAIN",
+  AllowSignups: "ALLOW_SIGNUPS",
+  AllowLogins: "ALLOW_LOGINS",
   ResendDomain: "RESEND_DOMAIN",
   ResendApiKey: "RESEND_API_KEY",
   GithubClientId: "GITHUB_CLIENT_ID",
@@ -116,7 +118,6 @@ export const AdminUpdateUserSchema = v.object({
     ),
   ),
   email_verified: v.optional(v.union([v.literal(0), v.literal(1)])),
-  app: v.optional(v.pipe(v.string(), v.minLength(1))),
 });
 export type AdminUpdateUserInput = v.InferOutput<typeof AdminUpdateUserSchema>;
 
@@ -160,8 +161,9 @@ export const AdminCreateAppSchema = v.object({
     v.url("Development URL must be a valid URL."),
     v.check(isHttpOrHttpsUrl, "Development URL must use http:// or https://."),
   ),
-  allow_signups: v.union([v.literal(0), v.literal(1)]),
-  allow_logins: v.union([v.literal(0), v.literal(1)]),
+  allow_signups: v.optional(v.union([v.literal(0), v.literal(1)]), 1),
+  allow_logins: v.optional(v.union([v.literal(0), v.literal(1)]), 1),
+  show_on_dashboard: v.optional(v.union([v.literal(0), v.literal(1)]), 1),
 });
 export type AdminCreateAppInput = v.InferOutput<typeof AdminCreateAppSchema>;
 
@@ -187,6 +189,8 @@ export const AdminUpdateSettingsSchema = v.strictObject({
       v.pipe(v.string(), v.check(isValidCookieDomain, "COOKIE_DOMAIN must be a valid domain name or localhost.")),
     ),
   ),
+  ALLOW_SIGNUPS: v.optional(v.nullable(v.picklist(["", "true", "false"]))),
+  ALLOW_LOGINS: v.optional(v.nullable(v.picklist(["", "true", "false"]))),
   RESEND_DOMAIN: v.optional(
     v.nullable(v.pipe(v.string(), v.check(isValidResendDomain, "RESEND_DOMAIN must be a valid domain name."))),
   ),
@@ -230,7 +234,6 @@ export type AdminSettingsMap = Partial<Record<SettingKey, SettingEntry>>;
 
 export interface AdminUserView {
   readonly id: string;
-  readonly app: string;
   readonly email: string;
   readonly email_verified: 0 | 1;
   readonly token_version: number;
@@ -251,6 +254,7 @@ export interface AdminAppView {
   readonly dev_url: string;
   readonly allow_signups: 0 | 1;
   readonly allow_logins: 0 | 1;
+  readonly show_on_dashboard: 0 | 1;
   readonly created_at: string;
   readonly updated_at: string;
 }

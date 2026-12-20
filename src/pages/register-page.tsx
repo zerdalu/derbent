@@ -1,6 +1,6 @@
 import { AuthAlert, AuthShell } from "@/components/auth-shell";
 import { apiGet, apiPost } from "@/utils/api-client";
-import { buildAuthQuery, navigate, useRouterLocation } from "@/utils/router";
+import { buildAuthPath, navigate, useRouterLocation } from "@/utils/router";
 import { UserPlusIcon } from "@phosphor-icons/react";
 import {
   AuthContextDataSchema,
@@ -20,9 +20,9 @@ interface LoadedAuthContext {
 export function RegisterPage(): ReactElement {
   const location = useRouterLocation();
   const params = new URLSearchParams(location.search);
-  const appId = params.get("app_id")?.trim() || "sso";
+  const appId = params.get("app_id")?.trim() || null;
   const rawRedirect = params.get("redirect") || "/";
-  const contextKey = `${appId}:${rawRedirect}`;
+  const contextKey = `${appId ?? ""}:${rawRedirect}`;
 
   const [loadedContext, setLoadedContext] = useState<LoadedAuthContext | null>(null);
   const [email, setEmail] = useState("");
@@ -34,8 +34,11 @@ export function RegisterPage(): ReactElement {
   useEffect(() => {
     let cancelled = false;
     const loadContext = async (): Promise<void> => {
-      const qs = new URLSearchParams({ app_id: appId, redirect: rawRedirect }).toString();
-      const result = await apiGet(`/api/auth/context?${qs}`, AuthContextDataSchema);
+      const qsParams = new URLSearchParams({ redirect: rawRedirect });
+      if (appId) {
+        qsParams.set("app_id", appId);
+      }
+      const result = await apiGet(`/api/auth/context?${qsParams.toString()}`, AuthContextDataSchema);
       if (!cancelled && result.ok) {
         setLoadedContext({ key: contextKey, data: result.data });
       }
@@ -47,10 +50,10 @@ export function RegisterPage(): ReactElement {
   }, [appId, rawRedirect, contextKey]);
 
   const context = loadedContext?.key === contextKey ? loadedContext.data : null;
-  const effectiveAppId = context?.appId ?? appId;
-  const effectiveTargetName = context?.targetAppName ?? (appId === "sso" ? "Single sign-on" : appId);
+  const effectiveAppId = context ? context.appId : appId;
+  const effectiveTargetName = context?.targetAppName ?? appId;
   const effectiveRedirect = context?.redirect ?? rawRedirect;
-  const qs = buildAuthQuery(effectiveAppId, effectiveRedirect);
+  const loginPath = buildAuthPath("/login", effectiveAppId, effectiveRedirect);
   const signupsDisabled = context !== null && !context.allowSignups;
 
   const handleLoginNav = (event: MouseEvent<HTMLAnchorElement>): void => {
@@ -58,7 +61,7 @@ export function RegisterPage(): ReactElement {
       return;
     }
     event.preventDefault();
-    navigate(`/login?${qs}`);
+    navigate(loginPath);
   };
 
   const submitRegistration = async (): Promise<void> => {
@@ -67,7 +70,7 @@ export function RegisterPage(): ReactElement {
       email,
       password,
       confirmPassword,
-      appId: effectiveAppId,
+      appId: effectiveAppId ?? undefined,
       redirect: effectiveRedirect,
     });
 
@@ -85,7 +88,7 @@ export function RegisterPage(): ReactElement {
       return;
     }
 
-    navigate(`/verify-pending?${buildAuthQuery(effectiveAppId, res.data.redirect)}`);
+    navigate(buildAuthPath("/verify-pending", effectiveAppId, res.data.redirect));
   };
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
@@ -98,19 +101,17 @@ export function RegisterPage(): ReactElement {
       appName={context?.appName}
       title="Create account"
       subtitle={
-        effectiveAppId === "sso" ? (
-          "Create a global account to access all services"
-        ) : (
+        effectiveTargetName ? (
           <>
-            Create an account to access <span className="font-ui text-text-primary">{effectiveTargetName}</span>
+            Create an account to continue to <span className="font-ui text-text-primary">{effectiveTargetName}</span>
           </>
+        ) : (
+          "Create your account"
         )
       }
     >
       {error ? <AuthAlert tone="danger">{error}</AuthAlert> : null}
-      {signupsDisabled ? (
-        <AuthAlert tone="danger">Registrations are currently closed for this application.</AuthAlert>
-      ) : null}
+      {signupsDisabled ? <AuthAlert tone="danger">Registrations are currently closed.</AuthAlert> : null}
 
       <form onSubmit={handleSubmit} className="flex flex-col gap-4">
         <Field>
@@ -167,14 +168,14 @@ export function RegisterPage(): ReactElement {
           className="w-full"
         >
           <UserPlusIcon aria-hidden="true" className="size-4.5" />
-          <span>{isSubmitting ? "Creating account..." : `Register for ${effectiveTargetName}`}</span>
+          <span>{isSubmitting ? "Creating account..." : "Create account"}</span>
         </Button>
       </form>
 
       <p className="text-center font-sans text-sm text-text-secondary">
         Already have an account?{" "}
         <a
-          href={`/login?${qs}`}
+          href={loginPath}
           onClick={handleLoginNav}
           className="inline-flex min-h-hit items-center rounded-control px-1 font-ui text-text-primary focus-ring hover:underline"
         >

@@ -24,6 +24,7 @@ export class AuthSessionService {
   private readonly userTokenVersionRepo: UserTokenVersionRepository;
   private readonly appRepo: AppRepository;
   private readonly auditLogRepo: AuditLogRepository;
+  private readonly globalAllowLogins: boolean;
 
   constructor(
     userRepo: UserRepository,
@@ -32,6 +33,7 @@ export class AuthSessionService {
     userTokenVersionRepo: UserTokenVersionRepository,
     appRepo: AppRepository,
     auditLogRepo: AuditLogRepository,
+    globalAllowLogins = true,
   ) {
     this.userRepo = userRepo;
     this.sessionRepo = sessionRepo;
@@ -39,6 +41,7 @@ export class AuthSessionService {
     this.userTokenVersionRepo = userTokenVersionRepo;
     this.appRepo = appRepo;
     this.auditLogRepo = auditLogRepo;
+    this.globalAllowLogins = globalAllowLogins;
   }
 
   async createSessionForUser(user: UserRecord, ip: string, userAgent: string): Promise<string> {
@@ -61,7 +64,6 @@ export class AuthSessionService {
     const session: Session = {
       userId: user.id,
       email: user.email,
-      appId: user.app,
       createdAt: Date.now(),
       ip,
       userAgent,
@@ -75,7 +77,7 @@ export class AuthSessionService {
 
   async handleSuccessfulAuthentication(
     user: UserRecord,
-    appId: string,
+    appId: string | null,
     ip: string,
     userAgent: string,
     method: string,
@@ -89,7 +91,7 @@ export class AuthSessionService {
         userAgent,
         tokenVersion: user.token_version,
       });
-      return { requires2FA: true, twoFactorToken: token, app: user.app };
+      return { requires2FA: true, twoFactorToken: token };
     }
 
     const sessionId = await this.createSessionForUser(user, ip, userAgent);
@@ -100,14 +102,14 @@ export class AuthSessionService {
       email: user.email,
       ip,
       userAgent,
-      details: { appId: user.app, sessionRef, method },
+      details: appId ? { appId, sessionRef, method } : { sessionRef, method },
     });
-    return { requires2FA: false, sessionId, app: user.app };
+    return { requires2FA: false, sessionId };
   }
 
   async verifySession(
     sessionId: string,
-    requiredAppId: string,
+    requiredAppId?: string | null,
     currentIp?: string,
     currentUserAgent?: string,
     options?: VerifySessionOptions,
@@ -122,20 +124,15 @@ export class AuthSessionService {
       throw new AppError("Session expired", 401);
     }
 
-    if (session.appId !== requiredAppId && session.appId !== "sso") {
-      throw new AppError("Forbidden", 403);
-    }
-
     if (!options?.allowDisabledApp) {
-      const targetApp = await this.appRepo.findById(requiredAppId);
-      if (!targetApp || targetApp.allow_logins === 0) {
-        throw new AppError("Logins are currently disabled for this application.", 403);
+      if (!this.globalAllowLogins) {
+        throw new AppError("Logins are currently disabled.", 403);
       }
 
-      if (session.appId === "sso" && requiredAppId !== "sso") {
-        const ssoApp = await this.appRepo.findById("sso");
-        if (!ssoApp || ssoApp.allow_logins === 0) {
-          throw new AppError("Single sign-on is currently disabled.", 403);
+      if (requiredAppId) {
+        const targetApp = await this.appRepo.findById(requiredAppId);
+        if (!targetApp || targetApp.allow_logins === 0) {
+          throw new AppError("Logins are currently disabled for this application.", 403);
         }
       }
     }
@@ -190,14 +187,10 @@ export class AuthSessionService {
     return session;
   }
 
-  async logout(sessionId: string, expectedAppId?: string): Promise<void> {
+  async logout(sessionId: string): Promise<void> {
     const session = await this.sessionRepo.get(sessionId);
     if (!session) {
       return;
-    }
-
-    if (expectedAppId && session.appId !== expectedAppId && session.appId !== "sso") {
-      throw new AppError("Forbidden", 403);
     }
 
     await this.sessionRepo.delete(sessionId);
@@ -207,7 +200,6 @@ export class AuthSessionService {
       userId: session.userId,
       email: session.email,
       ip: session.ip,
-      details: { appId: session.appId },
     });
   }
 
@@ -215,22 +207,5 @@ export class AuthSessionService {
     const newVersion = await this.userRepo.incrementTokenVersion(userId);
     await this.userTokenVersionRepo.setUserVersion(userId, newVersion);
     await this.auditLogRepo.log({ action: "logout_all_devices", userId, ip, userAgent });
-  }
-
-  async logoutAllByEmail(email: string, ip: string, userAgent: string): Promise<void> {
-    const normalizedEmail = email.trim().toLowerCase();
-    const users = await this.userRepo.findAllByEmail(normalizedEmail);
-    for (const user of users) {
-      const newVersion = await this.userRepo.incrementTokenVersion(user.id);
-      await this.userTokenVersionRepo.setUserVersion(user.id, newVersion);
-    }
-
-    await this.auditLogRepo.log({
-      action: "logout_all_by_email",
-      email: normalizedEmail,
-      ip,
-      userAgent,
-      details: { affectedAccounts: users.length },
-    });
   }
 }

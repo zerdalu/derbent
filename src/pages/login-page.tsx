@@ -1,6 +1,6 @@
 import { AuthAlert, AuthShell } from "@/components/auth-shell";
 import { apiGet, apiPost } from "@/utils/api-client";
-import { buildAuthQuery, navigate, useRouterLocation } from "@/utils/router";
+import { buildAuthPath, navigate, useRouterLocation } from "@/utils/router";
 import { SignInIcon } from "@phosphor-icons/react";
 import {
   AuthContextDataSchema,
@@ -30,11 +30,11 @@ function resolveQueryError(errorParam: string | null): string | null {
     case "account_locked":
       return "This account has been locked. Please contact support.";
     case "signups_disabled":
-      return "Registrations are currently closed for this application.";
+      return "Registrations are currently closed.";
     case "logins_disabled":
-      return "Logins are currently disabled for this application.";
+      return "Logins are currently disabled.";
     case "account_conflict":
-      return "An app-specific account already exists for this email address.";
+      return "An account conflict occurred. Please try signing in again.";
     default:
       return null;
   }
@@ -60,9 +60,9 @@ function resolveQuerySuccess(successParam: string | null): string | null {
 export function LoginPage(): ReactElement {
   const location = useRouterLocation();
   const params = new URLSearchParams(location.search);
-  const appId = params.get("app_id")?.trim() || "sso";
+  const appId = params.get("app_id")?.trim() || null;
   const rawRedirect = params.get("redirect") || "/";
-  const contextKey = `${appId}:${rawRedirect}`;
+  const contextKey = `${appId ?? ""}:${rawRedirect}`;
   const queryError = resolveQueryError(params.get("error"));
   const querySuccess = resolveQuerySuccess(params.get("success"));
 
@@ -75,8 +75,11 @@ export function LoginPage(): ReactElement {
   useEffect(() => {
     let cancelled = false;
     const loadContext = async (): Promise<void> => {
-      const qs = new URLSearchParams({ app_id: appId, redirect: rawRedirect }).toString();
-      const result = await apiGet(`/api/auth/context?${qs}`, AuthContextDataSchema);
+      const qsParams = new URLSearchParams({ redirect: rawRedirect });
+      if (appId) {
+        qsParams.set("app_id", appId);
+      }
+      const result = await apiGet(`/api/auth/context?${qsParams.toString()}`, AuthContextDataSchema);
       if (!cancelled && result.ok) {
         setLoadedContext({ key: contextKey, data: result.data });
       }
@@ -88,10 +91,9 @@ export function LoginPage(): ReactElement {
   }, [appId, rawRedirect, contextKey]);
 
   const context = loadedContext?.key === contextKey ? loadedContext.data : null;
-  const effectiveAppId = context?.appId ?? appId;
-  const effectiveTargetName = context?.targetAppName ?? (appId === "sso" ? "Single sign-on" : appId);
+  const effectiveAppId = context ? context.appId : appId;
+  const effectiveTargetName = context?.targetAppName ?? appId;
   const effectiveRedirect = context?.redirect ?? rawRedirect;
-  const qs = buildAuthQuery(effectiveAppId, effectiveRedirect);
   const activeError = formError ?? queryError;
 
   const handleSpaNavigation = (event: MouseEvent<HTMLAnchorElement>, path: string): void => {
@@ -107,7 +109,7 @@ export function LoginPage(): ReactElement {
     const parsed = v.safeParse(LoginInputSchema, {
       email,
       password,
-      appId: effectiveAppId,
+      appId: effectiveAppId ?? undefined,
       redirect: effectiveRedirect,
     });
 
@@ -130,10 +132,10 @@ export function LoginPage(): ReactElement {
         navigate(res.data.redirect);
         break;
       case "requires_2fa":
-        navigate(`/2fa/verify?${buildAuthQuery(res.data.appId, res.data.redirect)}`);
+        navigate(buildAuthPath("/2fa/verify", res.data.appId, res.data.redirect));
         break;
       case "verification_required":
-        navigate(`/verify-pending?${buildAuthQuery(res.data.appId, res.data.redirect)}`);
+        navigate(buildAuthPath("/verify-pending", res.data.appId, res.data.redirect));
         break;
       default: {
         const _exhaustive: never = res.data;
@@ -150,26 +152,33 @@ export function LoginPage(): ReactElement {
   const loginsDisabled = context !== null && !context.allowLogins;
   const showOAuth = Boolean(context && !loginsDisabled && (context.providers.google || context.providers.github));
   const oauthLinkClassName = getButtonClasses({ variant: ButtonVariants.Secondary, className: "flex-1" });
+  const forgotPasswordPath = buildAuthPath("/forgot-password", effectiveAppId, effectiveRedirect);
+  const magicLinkPath = buildAuthPath("/magic-link", effectiveAppId, effectiveRedirect);
+  const registerPath = buildAuthPath("/register", effectiveAppId, effectiveRedirect);
 
   return (
     <AuthShell
       appName={context?.appName}
       title="Sign in"
       subtitle={
-        <>
-          Continue to <span className="font-ui text-text-primary">{effectiveTargetName}</span>
-        </>
+        effectiveTargetName ? (
+          <>
+            Continue to <span className="font-ui text-text-primary">{effectiveTargetName}</span>
+          </>
+        ) : (
+          "Sign in to your account"
+        )
       }
     >
       {querySuccess ? <AuthAlert tone="success">{querySuccess}</AuthAlert> : null}
       {activeError ? <AuthAlert tone="danger">{activeError}</AuthAlert> : null}
-      {loginsDisabled ? <AuthAlert tone="danger">Logins are currently disabled for this application.</AuthAlert> : null}
+      {loginsDisabled ? <AuthAlert tone="danger">Logins are currently disabled.</AuthAlert> : null}
 
       {showOAuth && context ? (
         <div className="flex flex-col gap-4">
           <div className="flex flex-col gap-2.5 sm:flex-row">
             {context.providers.google ? (
-              <a href={`/auth/google?${qs}`} className={oauthLinkClassName}>
+              <a href={buildAuthPath("/auth/google", effectiveAppId, effectiveRedirect)} className={oauthLinkClassName}>
                 <svg aria-hidden="true" className="size-4.5 shrink-0">
                   <use href="/icons.svg#google-icon" />
                 </svg>
@@ -178,7 +187,7 @@ export function LoginPage(): ReactElement {
             ) : null}
 
             {context.providers.github ? (
-              <a href={`/auth/github?${qs}`} className={oauthLinkClassName}>
+              <a href={buildAuthPath("/auth/github", effectiveAppId, effectiveRedirect)} className={oauthLinkClassName}>
                 <svg aria-hidden="true" className="size-4.5 shrink-0">
                   <use href="/icons.svg#github-icon" />
                 </svg>
@@ -215,9 +224,9 @@ export function LoginPage(): ReactElement {
           <div className="flex items-center justify-between gap-2">
             <FieldLabel htmlFor="login-password">Password</FieldLabel>
             <a
-              href={`/forgot-password?${qs}`}
+              href={forgotPasswordPath}
               onClick={(event) => {
-                handleSpaNavigation(event, `/forgot-password?${qs}`);
+                handleSpaNavigation(event, forgotPasswordPath);
               }}
               className="inline-flex min-h-hit items-center rounded-control px-1 font-sans text-sm font-ui text-text-secondary focus-ring hover:text-text-primary hover:underline"
             >
@@ -252,9 +261,9 @@ export function LoginPage(): ReactElement {
         <p>
           Or{" "}
           <a
-            href={`/magic-link?${qs}`}
+            href={magicLinkPath}
             onClick={(event) => {
-              handleSpaNavigation(event, `/magic-link?${qs}`);
+              handleSpaNavigation(event, magicLinkPath);
             }}
             className="inline-flex min-h-hit items-center rounded-control px-1 font-ui text-text-primary focus-ring hover:underline"
           >
@@ -266,9 +275,9 @@ export function LoginPage(): ReactElement {
           <p>
             Don&apos;t have an account?{" "}
             <a
-              href={`/register?${qs}`}
+              href={registerPath}
               onClick={(event) => {
-                handleSpaNavigation(event, `/register?${qs}`);
+                handleSpaNavigation(event, registerPath);
               }}
               className="inline-flex min-h-hit items-center rounded-control px-1 font-ui text-text-primary focus-ring hover:underline"
             >

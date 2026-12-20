@@ -1,6 +1,6 @@
 import { AuthAlert, AuthShell } from "@/components/auth-shell";
 import { apiPost } from "@/utils/api-client";
-import { buildAuthQuery, navigate, scrubSearchParam, useRouterLocation } from "@/utils/router";
+import { buildAuthPath, navigate, scrubSearchParam, useRouterLocation } from "@/utils/router";
 import { CheckCircleIcon, EnvelopeSimpleIcon } from "@phosphor-icons/react";
 import { SuccessMessageDataSchema } from "@shared/schemas/auth";
 import { Button, ButtonVariants } from "@ui/index";
@@ -9,9 +9,9 @@ import { useEffect, useState, type ReactElement } from "react";
 export function VerifyPendingPage(): ReactElement {
   const location = useRouterLocation();
   const params = new URLSearchParams(location.search);
-  const appId = params.get("app_id")?.trim() || "sso";
+  const appId = params.get("app_id")?.trim() || null;
   const redirect = params.get("redirect") || "/";
-  const qs = buildAuthQuery(appId, redirect);
+  const loginPath = buildAuthPath("/login", appId, redirect);
 
   return (
     <AuthShell title="Check your inbox" subtitle="We've sent a verification link to your email address.">
@@ -30,7 +30,7 @@ export function VerifyPendingPage(): ReactElement {
           variant={ButtonVariants.Secondary}
           className="w-full"
           onClick={() => {
-            navigate(`/login?${qs}`);
+            navigate(loginPath);
           }}
         >
           Return to sign in
@@ -43,9 +43,9 @@ export function VerifyPendingPage(): ReactElement {
 export function VerifyEmailPage(): ReactElement {
   const location = useRouterLocation();
   const params = new URLSearchParams(location.search);
-  const appId = params.get("app_id")?.trim() || "sso";
+  const appId = params.get("app_id")?.trim() || null;
   const redirect = params.get("redirect") || "/";
-  const qs = buildAuthQuery(appId, redirect);
+  const loginPath = buildAuthPath("/login", appId, redirect);
 
   const [capturedToken] = useState<string>(() => params.get("token")?.trim() || "");
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -104,7 +104,7 @@ export function VerifyEmailPage(): ReactElement {
         variant={isVerified ? ButtonVariants.Primary : ButtonVariants.Secondary}
         className="w-full"
         onClick={() => {
-          navigate(`/login?${qs}`);
+          navigate(loginPath);
         }}
       >
         Continue to sign in

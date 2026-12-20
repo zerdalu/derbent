@@ -16,6 +16,7 @@ const AppRecordSchema = v.object({
   dev_url: v.string(),
   allow_signups: BinaryFlagSchema,
   allow_logins: BinaryFlagSchema,
+  show_on_dashboard: BinaryFlagSchema,
   created_at: v.string(),
   updated_at: v.string(),
 });
@@ -100,10 +101,20 @@ export class AppRepository {
   async create(app: Omit<AppRecord, "created_at" | "updated_at">): Promise<void> {
     await this.db
       .prepare(
-        `INSERT INTO apps (id, name, description, icon, prod_url, dev_url, allow_signups, allow_logins)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO apps (id, name, description, icon, prod_url, dev_url, allow_signups, allow_logins, show_on_dashboard)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .bind(app.id, app.name, app.description, app.icon, app.prod_url, app.dev_url, app.allow_signups, app.allow_logins)
+      .bind(
+        app.id,
+        app.name,
+        app.description,
+        app.icon,
+        app.prod_url,
+        app.dev_url,
+        app.allow_signups,
+        app.allow_logins,
+        app.show_on_dashboard,
+      )
       .run();
     await this.invalidateCache();
   }
@@ -142,6 +153,10 @@ export class AppRepository {
     if (data.allow_logins !== undefined) {
       updates.push("allow_logins = ?");
       params.push(data.allow_logins);
+    }
+    if (data.show_on_dashboard !== undefined) {
+      updates.push("show_on_dashboard = ?");
+      params.push(data.show_on_dashboard);
     }
 
     if (updates.length > 0) {

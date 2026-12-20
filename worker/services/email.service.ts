@@ -25,7 +25,8 @@ export const EmailQueueMessageSchema: v.GenericSchema<EmailQueueMessage> = v.var
     type: v.literal("magic_link"),
     to: v.string(),
     token: v.string(),
-    appId: v.string(),
+    appId: v.optional(v.string()),
+    targetLabel: v.optional(v.string()),
     redirect: v.string(),
   }),
 ]);
@@ -90,12 +91,18 @@ export class EmailService {
     await this.processPasswordResetEmail(to, token);
   }
 
-  async sendMagicLinkEmail(to: string, token: string, appId: string, redirect: string): Promise<void> {
+  async sendMagicLinkEmail(
+    to: string,
+    token: string,
+    redirect: string,
+    appId?: string,
+    targetLabel?: string,
+  ): Promise<void> {
     if (this.queue) {
-      await this.queue.send({ type: "magic_link", to, token, appId, redirect });
+      await this.queue.send({ type: "magic_link", to, token, appId, targetLabel, redirect });
       return;
     }
-    await this.processMagicLinkEmail(to, token, appId, redirect);
+    await this.processMagicLinkEmail(to, token, redirect, appId, targetLabel);
   }
 
   async processMessage(msg: EmailQueueMessage): Promise<void> {
@@ -107,7 +114,7 @@ export class EmailService {
         await this.processPasswordResetEmail(msg.to, msg.token);
         break;
       case "magic_link":
-        await this.processMagicLinkEmail(msg.to, msg.token, msg.appId, msg.redirect);
+        await this.processMagicLinkEmail(msg.to, msg.token, msg.redirect, msg.appId, msg.targetLabel);
         break;
       default: {
         const _exhaustive: never = msg;
@@ -195,11 +202,20 @@ export class EmailService {
     );
   }
 
-  private async processMagicLinkEmail(to: string, token: string, appId: string, redirect: string): Promise<void> {
-    const qs = new URLSearchParams({ token, app_id: appId, redirect }).toString();
-    const magicLinkUrl = `${this.baseUrl}/verify-magic-link?${qs}`;
+  private async processMagicLinkEmail(
+    to: string,
+    token: string,
+    redirect: string,
+    appId?: string,
+    targetLabel?: string,
+  ): Promise<void> {
+    const qs = new URLSearchParams({ token, redirect });
+    if (appId) {
+      qs.set("app_id", appId);
+    }
+    const magicLinkUrl = `${this.baseUrl}/verify-magic-link?${qs.toString()}`;
     const safeUrl = escapeHtml(magicLinkUrl);
-    const targetLabel = escapeHtml(appId === "sso" ? this.appName : appId);
+    const label = escapeHtml(targetLabel?.trim() || this.appName);
 
     await this.sendViaResend(
       to,
@@ -208,7 +224,7 @@ export class EmailService {
         <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto;">
           <h2>Sign in securely</h2>
           <p>Click the button below to sign in to your account. This link expires in 15 minutes.</p>
-          <a href="${safeUrl}" style="background: #18181b; color: white; padding: 12px 20px; text-decoration: none; border-radius: 6px; display: inline-block; margin: 20px 0;">Sign In to ${targetLabel}</a>
+          <a href="${safeUrl}" style="background: #18181b; color: white; padding: 12px 20px; text-decoration: none; border-radius: 6px; display: inline-block; margin: 20px 0;">Sign In to ${label}</a>
           <p style="color: #71717a; font-size: 12px;">If you didn't request this link, you can safely ignore this email.</p>
         </div>
       `,

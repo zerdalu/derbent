@@ -1,7 +1,7 @@
 import { AppIcon } from "@/components/app-icon";
 import { AuthAlert, AuthShell } from "@/components/auth-shell";
 import { apiGet, apiPost } from "@/utils/api-client";
-import { buildAuthQuery, navigate, useRouterLocation } from "@/utils/router";
+import { navigate, useRouterLocation } from "@/utils/router";
 import {
   ArrowUpRightIcon,
   DotsThreeIcon,
@@ -9,11 +9,13 @@ import {
   ShieldCheckIcon,
   SignInIcon,
   SignOutIcon,
+  UserIcon,
+  UserPlusIcon,
 } from "@phosphor-icons/react";
 import {
   DashboardDataSchema,
   RedirectResultDataSchema,
-  type DashboardAppStatus,
+  type AppViewConfig,
   type DashboardData,
 } from "@shared/schemas/auth";
 import {
@@ -44,10 +46,6 @@ import {
 import { cn } from "cn";
 import { useEffect, useState, type ReactElement } from "react";
 
-type PendingLogoutConfirmation =
-  | { readonly kind: "logout_all_devices"; readonly appId: string; readonly appName: string }
-  | { readonly kind: "logout_all_accounts" };
-
 function resolveSuccessMessage(successParam: string | null): string | null {
   switch (successParam) {
     case "2fa_enabled":
@@ -63,47 +61,32 @@ function resolveSuccessMessage(successParam: string | null): string | null {
   }
 }
 
-interface AppRowProps {
-  readonly app: DashboardAppStatus;
-  readonly isLoggedInAsSso: boolean;
-  readonly isThisRowSso: boolean;
-  readonly isBusy: boolean;
-  readonly onLogout: (appId: string, appName: string) => void;
-  readonly onRequestLogoutAllDevices: (appId: string, appName: string) => void;
+interface ServiceRowProps {
+  readonly app: AppViewConfig;
+  readonly isSignedIn: boolean;
 }
 
-function AppRow({
-  app,
-  isLoggedInAsSso,
-  isThisRowSso,
-  isBusy,
-  onLogout,
-  onRequestLogoutAllDevices,
-}: AppRowProps): ReactElement {
-  const isLoggedIn = app.session !== null;
-  const hasPassword = app.session?.hasPassword !== false;
-  const showAccountMenu = (isThisRowSso && isLoggedInAsSso) || (!isThisRowSso && isLoggedIn && !app.isSsoFallback);
-  const showQuickOpen = !isThisRowSso && isLoggedIn;
-  const encodedAppId = encodeURIComponent(app.config.id);
+function ServiceRow({ app, isSignedIn }: ServiceRowProps): ReactElement {
+  const isAvailable = app.allowLogins;
 
   return (
     <div
       className={cn(
         "flex items-center justify-between gap-3 py-3.5 transition-opacity duration-control ease-ui",
-        isLoggedIn ? "opacity-100" : "opacity-85",
+        isAvailable ? "opacity-100" : "opacity-70",
       )}
     >
       <div className="flex min-w-0 items-center gap-3.5">
         <div
           className={cn(
             "relative flex size-11 shrink-0 items-center justify-center rounded-control border transition-control duration-control ease-ui",
-            isLoggedIn
+            isSignedIn && isAvailable
               ? "border-accent-border bg-surface-sunken text-text-primary shadow-recessed-capsule"
               : "border-border-default bg-surface-sunken/60 text-text-secondary",
           )}
         >
-          <AppIcon iconSvg={app.config.icon} className="size-5" />
-          {isLoggedIn ? (
+          <AppIcon iconSvg={app.icon} className="size-5" />
+          {isSignedIn && isAvailable ? (
             <span
               aria-hidden="true"
               className="absolute -top-1 -right-1 size-2 rounded-track bg-connector-active shadow-photonic-bar"
@@ -114,102 +97,24 @@ function AppRow({
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <span className="truncate font-display text-base font-heading tracking-heading text-text-primary">
-              {app.config.name}
+              {app.name}
             </span>
-            {isThisRowSso ? <Badge variant={BadgeVariants.Accent}>SSO</Badge> : null}
+            {!isAvailable ? <Badge variant={BadgeVariants.Default}>Unavailable</Badge> : null}
           </div>
-          <p className="truncate font-sans text-sm text-text-secondary">
-            {app.session ? app.session.email : app.config.description || "Sign in to access application"}
-          </p>
+          {app.description ? <p className="truncate font-sans text-sm text-text-secondary">{app.description}</p> : null}
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-2">
-        {showAccountMenu ? (
-          <Menu>
-            <MenuTrigger
-              render={
-                <Button
-                  type="button"
-                  variant={ButtonVariants.Secondary}
-                  size={ButtonSizes.IconMd}
-                  aria-label={`Account actions for ${app.config.name}`}
-                  disabled={isBusy}
-                />
-              }
-            >
-              <DotsThreeIcon weight="bold" aria-hidden="true" className="size-4.5" />
-            </MenuTrigger>
-            <MenuContent align="end">
-              {hasPassword ? (
-                <MenuItem
-                  onClick={() => {
-                    navigate(`/change-password?app_id=${encodedAppId}`);
-                  }}
-                >
-                  <span className="flex items-center gap-2">
-                    <KeyIcon aria-hidden="true" className="size-4.5 text-text-muted" />
-                    <span>Change Password</span>
-                  </span>
-                </MenuItem>
-              ) : null}
-              <MenuItem
-                onClick={() => {
-                  navigate(`/2fa/setup?app_id=${encodedAppId}`);
-                }}
-              >
-                <span className="flex items-center gap-2">
-                  <ShieldCheckIcon aria-hidden="true" className="size-4.5 text-text-muted" />
-                  <span>2FA Settings</span>
-                </span>
-              </MenuItem>
-              {!isThisRowSso ? (
-                <MenuItem
-                  onClick={() => {
-                    window.open(app.config.url, "_blank", "noopener,noreferrer");
-                  }}
-                >
-                  <span className="flex items-center gap-2">
-                    <ArrowUpRightIcon aria-hidden="true" className="size-4.5 text-text-muted" />
-                    <span>Open App</span>
-                  </span>
-                </MenuItem>
-              ) : null}
-              <MenuSeparator />
-              <MenuItem
-                onClick={() => {
-                  onRequestLogoutAllDevices(app.config.id, app.config.name);
-                }}
-              >
-                <span className="flex items-center gap-2">
-                  <SignOutIcon aria-hidden="true" className="size-4.5 text-text-muted" />
-                  <span>Sign Out All Devices</span>
-                </span>
-              </MenuItem>
-              <MenuItem
-                danger
-                onClick={() => {
-                  onLogout(app.config.id, app.config.name);
-                }}
-              >
-                <span className="flex items-center gap-2">
-                  <SignOutIcon aria-hidden="true" className="size-4.5" />
-                  <span>Sign Out</span>
-                </span>
-              </MenuItem>
-            </MenuContent>
-          </Menu>
-        ) : null}
-
-        {showQuickOpen ? (
+      {isAvailable ? (
+        <div className="flex shrink-0 items-center">
           <Tooltip>
             <TooltipTrigger
               render={
                 <a
-                  href={app.config.url}
+                  href={app.url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  aria-label={`Open ${app.config.name}`}
+                  aria-label={`Open ${app.name}`}
                   className={getButtonClasses({
                     variant: ButtonVariants.Secondary,
                     size: ButtonSizes.IconMd,
@@ -219,25 +124,10 @@ function AppRow({
             >
               <ArrowUpRightIcon aria-hidden="true" className="size-4.5" />
             </TooltipTrigger>
-            <TooltipContent>Open {app.config.name}</TooltipContent>
+            <TooltipContent>Open {app.name}</TooltipContent>
           </Tooltip>
-        ) : null}
-
-        {!isLoggedIn ? (
-          <Button
-            type="button"
-            variant={ButtonVariants.Primary}
-            size={ButtonSizes.Sm}
-            disabled={!app.config.allowLogins}
-            onClick={() => {
-              navigate(`/login?${buildAuthQuery(app.config.id, "/")}`);
-            }}
-          >
-            <SignInIcon aria-hidden="true" className="size-4.5" />
-            <span>Sign In</span>
-          </Button>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -251,7 +141,7 @@ export function DashboardPage(): ReactElement {
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isActionBusy, setIsActionBusy] = useState(false);
-  const [pendingConfirm, setPendingConfirm] = useState<PendingLogoutConfirmation | null>(null);
+  const [confirmLogoutAllOpen, setConfirmLogoutAllOpen] = useState(false);
 
   const fetchDashboard = async (): Promise<void> => {
     const res = await apiGet("/api/auth/dashboard", DashboardDataSchema);
@@ -285,15 +175,10 @@ export function DashboardPage(): ReactElement {
     };
   }, []);
 
-  const handleLogout = async (
-    endpoint: string,
-    appId: string,
-    toastTitle: string,
-    toastDescription: string,
-  ): Promise<void> => {
+  const handleLogout = async (endpoint: string, toastTitle: string, toastDescription: string): Promise<void> => {
     setIsActionBusy(true);
     setError(null);
-    const res = await apiPost(endpoint, { appId, redirect: "/" }, RedirectResultDataSchema);
+    const res = await apiPost(endpoint, { redirect: "/" }, RedirectResultDataSchema);
     if (!res.ok) {
       setIsActionBusy(false);
       setError(res.message);
@@ -308,46 +193,20 @@ export function DashboardPage(): ReactElement {
     });
   };
 
-  const handleConfirmPendingLogout = async (): Promise<void> => {
-    if (!pendingConfirm) {
-      return;
-    }
-    const target = pendingConfirm;
-    setPendingConfirm(null);
-
-    switch (target.kind) {
-      case "logout_all_devices":
-        await handleLogout(
-          "/api/auth/logout-all",
-          target.appId,
-          "All devices signed out",
-          `Revoked all active sessions for ${target.appName}.`,
-        );
-        break;
-      case "logout_all_accounts":
-        await handleLogout(
-          "/api/auth/logout-all-email",
-          "sso",
-          "All accounts signed out",
-          "Revoked sessions across all connected accounts.",
-        );
-        break;
-      default: {
-        const _exhaustive: never = target;
-        throw new Error(`Unhandled logout confirmation: ${JSON.stringify(_exhaustive)}`);
-      }
-    }
-  };
-
-  const ssoApp = dashboard?.apps.find((entry) => entry.config.id === "sso") ?? null;
-  const regularApps = dashboard?.apps.filter((entry) => entry.config.id !== "sso") ?? [];
-  const isLoggedInAsSso = Boolean(ssoApp?.session);
+  const session = dashboard?.session ?? null;
+  const visibleApps = dashboard?.apps ?? [];
+  const hasVisibleApps = visibleApps.length > 0;
+  const hasPassword = session?.hasPassword !== false;
 
   return (
     <AuthShell
       appName={dashboard?.appName}
       title="Identity & Access"
-      subtitle="Manage your identity and access across connected applications."
+      subtitle={
+        hasVisibleApps
+          ? "Manage your account and connected applications."
+          : "Manage your account security and active sessions."
+      }
       loading={isLoading}
       loadingLabel="Loading session status"
     >
@@ -355,77 +214,140 @@ export function DashboardPage(): ReactElement {
       {error ? <AuthAlert tone="danger">{error}</AuthAlert> : null}
 
       {dashboard ? (
-        <div className="flex flex-col divide-y divide-border-subtle">
-          {ssoApp ? (
-            <AppRow
-              app={ssoApp}
-              isLoggedInAsSso={isLoggedInAsSso}
-              isThisRowSso
-              isBusy={isActionBusy}
-              onLogout={(id, name) => {
-                void handleLogout("/api/auth/logout", id, "Signed out", `Ended your ${name} session.`);
-              }}
-              onRequestLogoutAllDevices={(id, name) => {
-                setPendingConfirm({ kind: "logout_all_devices", appId: id, appName: name });
-              }}
-            />
-          ) : null}
-
-          {regularApps.map((app) => (
-            <AppRow
-              key={app.config.id}
-              app={app}
-              isLoggedInAsSso={isLoggedInAsSso}
-              isThisRowSso={false}
-              isBusy={isActionBusy}
-              onLogout={(id, name) => {
-                void handleLogout("/api/auth/logout", id, "Signed out", `Ended your ${name} session.`);
-              }}
-              onRequestLogoutAllDevices={(id, name) => {
-                setPendingConfirm({ kind: "logout_all_devices", appId: id, appName: name });
-              }}
-            />
-          ))}
-        </div>
-      ) : null}
-
-      {dashboard?.hasAnySession ? (
         <>
-          <Separator />
-          <div className="flex items-center justify-end">
-            <Button
-              type="button"
-              variant={ButtonVariants.Ghost}
-              size={ButtonSizes.Sm}
-              disabled={isActionBusy}
-              onClick={() => {
-                setPendingConfirm({ kind: "logout_all_accounts" });
-              }}
-            >
-              <SignOutIcon aria-hidden="true" className="size-4.5" />
-              <span>Sign out of all accounts</span>
-            </Button>
-          </div>
+          {session ? (
+            <div className="flex items-center justify-between gap-3 py-1">
+              <div className="flex min-w-0 items-center gap-3.5">
+                <div className="relative flex size-11 shrink-0 items-center justify-center rounded-control border border-accent-border bg-surface-sunken text-text-primary shadow-recessed-capsule">
+                  <UserIcon aria-hidden="true" className="size-5" />
+                  <span
+                    aria-hidden="true"
+                    className="absolute -top-1 -right-1 size-2 rounded-track bg-connector-active shadow-photonic-bar"
+                  />
+                </div>
+
+                <div className="min-w-0">
+                  <p className="truncate font-display text-base font-heading tracking-heading text-text-primary">
+                    {session.email}
+                  </p>
+                  <p className="font-mono text-xs tracking-mono text-text-secondary uppercase">Signed in</p>
+                </div>
+              </div>
+
+              <Menu>
+                <MenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant={ButtonVariants.Secondary}
+                      size={ButtonSizes.IconMd}
+                      aria-label="Account actions"
+                      disabled={isActionBusy}
+                    />
+                  }
+                >
+                  <DotsThreeIcon weight="bold" aria-hidden="true" className="size-4.5" />
+                </MenuTrigger>
+                <MenuContent align="end">
+                  {hasPassword ? (
+                    <MenuItem
+                      onClick={() => {
+                        navigate("/change-password");
+                      }}
+                    >
+                      <span className="flex items-center gap-2">
+                        <KeyIcon aria-hidden="true" className="size-4.5 text-text-muted" />
+                        <span>Change Password</span>
+                      </span>
+                    </MenuItem>
+                  ) : null}
+                  <MenuItem
+                    onClick={() => {
+                      navigate("/2fa/setup");
+                    }}
+                  >
+                    <span className="flex items-center gap-2">
+                      <ShieldCheckIcon aria-hidden="true" className="size-4.5 text-text-muted" />
+                      <span>2FA Settings</span>
+                    </span>
+                  </MenuItem>
+                  <MenuSeparator />
+                  <MenuItem
+                    onClick={() => {
+                      setConfirmLogoutAllOpen(true);
+                    }}
+                  >
+                    <span className="flex items-center gap-2">
+                      <SignOutIcon aria-hidden="true" className="size-4.5 text-text-muted" />
+                      <span>Sign Out All Devices</span>
+                    </span>
+                  </MenuItem>
+                  <MenuItem
+                    danger
+                    onClick={() => {
+                      void handleLogout("/api/auth/logout", "Signed out", "Your session has been ended.");
+                    }}
+                  >
+                    <span className="flex items-center gap-2">
+                      <SignOutIcon aria-hidden="true" className="size-4.5" />
+                      <span>Sign Out</span>
+                    </span>
+                  </MenuItem>
+                </MenuContent>
+              </Menu>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3">
+              {!dashboard.allowLogins ? <AuthAlert tone="danger">Logins are currently disabled.</AuthAlert> : null}
+              <div className="flex flex-col gap-2.5 sm:flex-row">
+                <Button
+                  type="button"
+                  variant={ButtonVariants.Primary}
+                  disabled={!dashboard.allowLogins}
+                  className="flex-1"
+                  onClick={() => {
+                    navigate("/login");
+                  }}
+                >
+                  <SignInIcon aria-hidden="true" className="size-4.5" />
+                  <span>Sign in</span>
+                </Button>
+                {dashboard.allowSignups ? (
+                  <Button
+                    type="button"
+                    variant={ButtonVariants.Secondary}
+                    className="flex-1"
+                    onClick={() => {
+                      navigate("/register");
+                    }}
+                  >
+                    <UserPlusIcon aria-hidden="true" className="size-4.5" />
+                    <span>Create account</span>
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          )}
+
+          {hasVisibleApps ? (
+            <>
+              <Separator />
+              <section aria-label="Connected services" className="flex flex-col divide-y divide-border-subtle">
+                {visibleApps.map((app) => (
+                  <ServiceRow key={app.id} app={app} isSignedIn={session !== null} />
+                ))}
+              </section>
+            </>
+          ) : null}
         </>
       ) : null}
 
-      <Dialog
-        open={pendingConfirm !== null}
-        onOpenChange={(open) => {
-          if (!open) {
-            setPendingConfirm(null);
-          }
-        }}
-      >
+      <Dialog open={confirmLogoutAllOpen} onOpenChange={setConfirmLogoutAllOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>
-              {pendingConfirm?.kind === "logout_all_accounts" ? "Sign out of all accounts?" : "Sign out all devices?"}
-            </DialogTitle>
+            <DialogTitle>Sign out all devices?</DialogTitle>
             <DialogDescription>
-              {pendingConfirm?.kind === "logout_all_accounts"
-                ? "This revokes active sessions across every device and connected account for your email."
-                : `This revokes all active ${pendingConfirm?.appName ?? ""} sessions across every device.`}
+              This revokes every active session for your account across all devices and applications.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -438,7 +360,12 @@ export function DashboardPage(): ReactElement {
               size={ButtonSizes.Sm}
               disabled={isActionBusy}
               onClick={() => {
-                void handleConfirmPendingLogout();
+                setConfirmLogoutAllOpen(false);
+                void handleLogout(
+                  "/api/auth/logout-all",
+                  "All devices signed out",
+                  "Revoked all active sessions for your account.",
+                );
               }}
             >
               Confirm Sign Out

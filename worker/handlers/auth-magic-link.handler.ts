@@ -9,9 +9,9 @@ import { TWO_FACTOR_CHALLENGE_COOKIE } from "@worker/handlers/auth-two-factor.ha
 import { validationError } from "@worker/handlers/http.utils";
 import { AppError } from "@worker/types/errors";
 import type { HonoEnv } from "@worker/types/hono-env";
-import { buildCookieOptions, buildHostCookieOptions } from "@worker/utils/cookie";
+import { buildCookieOptions, buildHostCookieOptions, SESSION_COOKIE_NAME } from "@worker/utils/cookie";
 import {
-  clearConflictingSessions,
+  clearCurrentSessions,
   getClientInfo,
   handleApiError,
   readJsonBody,
@@ -32,9 +32,9 @@ export class AuthMagicLinkHandler {
 
       const resolved = await resolveTargetApp(
         c.get("appRepo"),
+        c.get("config"),
         result.output.appId,
         result.output.redirect,
-        c.get("config").APP_ENV,
         true,
       );
       const { ip, userAgent } = getClientInfo(c);
@@ -75,9 +75,9 @@ export class AuthMagicLinkHandler {
       const config = c.get("config");
       const resolved = await resolveTargetApp(
         c.get("appRepo"),
+        config,
         result.output.appId,
         result.output.redirect,
-        config.APP_ENV,
         true,
       );
       const { ip, userAgent } = getClientInfo(c);
@@ -99,15 +99,14 @@ export class AuthMagicLinkHandler {
         return c.json(response, 200);
       }
 
-      await clearConflictingSessions(c, loginResult.app);
+      await clearCurrentSessions(c);
       const cookieOpts = buildCookieOptions(config, 86400);
-      setCookie(c, `session_${loginResult.app}`, loginResult.sessionId, cookieOpts);
+      setCookie(c, SESSION_COOKIE_NAME, loginResult.sessionId, cookieOpts);
 
       const response: ApiResponse<LoginResultData> = {
         success: true,
         data: {
           status: "authenticated",
-          appId: loginResult.app,
           redirect: resolved.redirect,
         },
       };

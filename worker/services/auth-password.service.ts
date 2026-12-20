@@ -8,26 +8,6 @@ import { AppError } from "@worker/types/errors";
 import type { UserRecord } from "@worker/types/models";
 import { hashPassword, verifyPassword } from "@worker/utils/crypto";
 
-export async function assertNoVerifiedAccountConflict(userRepo: UserRepository, user: UserRecord): Promise<void> {
-  if (user.app === "sso") {
-    if (await userRepo.hasAnyVerifiedAppAccount(user.email)) {
-      if (user.email_verified === 0) {
-        await userRepo.delete(user.id);
-      }
-      throw new AppError("An app-level account already exists for this email.", 409);
-    }
-    return;
-  }
-
-  const existingSso = await userRepo.findByEmailAndApp(user.email, "sso");
-  if (existingSso && existingSso.email_verified === 1) {
-    if (user.email_verified === 0) {
-      await userRepo.delete(user.id);
-    }
-    throw new AppError("An SSO account already exists for this email.", 409);
-  }
-}
-
 export class AuthPasswordService {
   private readonly userRepo: UserRepository;
   private readonly tokenRepo: TokenRepository;
@@ -65,9 +45,9 @@ export class AuthPasswordService {
     return isRealUserWithPassword && isMatch;
   }
 
-  async requestPasswordReset(email: string, appId: string, ip: string, userAgent: string): Promise<void> {
+  async requestPasswordReset(email: string, ip: string, userAgent: string): Promise<void> {
     const normalizedEmail = email.trim().toLowerCase();
-    const user = await this.userRepo.findForLogin(normalizedEmail, appId);
+    const user = await this.userRepo.findByEmail(normalizedEmail);
     const canReset = Boolean(user && !user.phash.startsWith("OAUTH:") && user.is_locked === 0);
 
     await this.auditLogRepo.log({
@@ -76,7 +56,7 @@ export class AuthPasswordService {
       userId: user?.id ?? null,
       ip,
       userAgent,
-      details: { appId, eligible: canReset },
+      details: { eligible: canReset },
     });
 
     if (!user || !canReset) {
@@ -102,7 +82,7 @@ export class AuthPasswordService {
     }
   }
 
-  async resetPassword(token: string, newPassword: string, ip: string, userAgent: string): Promise<string> {
+  async resetPassword(token: string, newPassword: string, ip: string, userAgent: string): Promise<void> {
     const tokenData = await this.tokenRepo.consumeResetToken(token);
     if (!tokenData) {
       await this.auditLogRepo.log({
@@ -135,17 +115,13 @@ export class AuthPasswordService {
       throw new AppError("This account has been locked. Please contact support.", 403);
     }
 
-    if (user.email_verified === 0) {
-      await assertNoVerifiedAccountConflict(this.userRepo, user);
-    }
-
     const phash = await hashPassword(newPassword, this.hashIterations);
     let newVersion: number;
 
     // Completing password reset via an email token proves email ownership
     if (user.email_verified === 0) {
-      const consolidatedVersion = await this.userRepo.verifyEmailAndConsolidate(user.id, user.email, user.app, phash);
-      newVersion = consolidatedVersion ?? user.token_version + 1;
+      const updatedVersion = await this.userRepo.verifyEmail(user.id, phash);
+      newVersion = updatedVersion ?? user.token_version + 1;
     } else {
       newVersion = await this.userRepo.updatePassword(user.id, phash);
     }
@@ -160,7 +136,6 @@ export class AuthPasswordService {
       ip,
       userAgent,
     });
-    return user.app;
   }
 
   async changePassword(

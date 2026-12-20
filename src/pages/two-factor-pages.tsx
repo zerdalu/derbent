@@ -1,7 +1,7 @@
 import { AuthAlert, AuthShell } from "@/components/auth-shell";
 import { QrCode } from "@/components/qr-code";
 import { apiGet, apiPost } from "@/utils/api-client";
-import { buildAuthQuery, navigate, useRouterLocation } from "@/utils/router";
+import { buildAuthPath, navigate, useRouterLocation } from "@/utils/router";
 import { ShieldCheckIcon } from "@phosphor-icons/react";
 import {
   RedirectResultDataSchema,
@@ -16,15 +16,15 @@ import { useEffect, useState, type FormEvent, type MouseEvent, type ReactElement
 import * as v from "valibot";
 
 type SetupFetchState =
-  | { readonly kind: "loaded"; readonly appId: string; readonly data: TwoFactorSetupStateData }
-  | { readonly kind: "error"; readonly appId: string; readonly message: string };
+  | { readonly kind: "loaded"; readonly data: TwoFactorSetupStateData }
+  | { readonly kind: "error"; readonly message: string };
 
 export function TwoFactorVerifyPage(): ReactElement {
   const location = useRouterLocation();
   const params = new URLSearchParams(location.search);
-  const appId = params.get("app_id")?.trim() || "sso";
+  const appId = params.get("app_id")?.trim() || null;
   const redirect = params.get("redirect") || "/";
-  const qs = buildAuthQuery(appId, redirect);
+  const loginPath = buildAuthPath("/login", appId, redirect);
 
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -35,14 +35,14 @@ export function TwoFactorVerifyPage(): ReactElement {
       return;
     }
     event.preventDefault();
-    navigate(`/login?${qs}`);
+    navigate(loginPath);
   };
 
   const submitVerify = async (): Promise<void> => {
     setError(null);
     const parsed = v.safeParse(TwoFactorVerifyInputSchema, {
       code,
-      appId,
+      appId: appId ?? undefined,
       redirect,
     });
     if (!parsed.success) {
@@ -102,7 +102,7 @@ export function TwoFactorVerifyPage(): ReactElement {
 
       <p className="text-center font-sans text-sm text-text-secondary">
         <a
-          href={`/login?${qs}`}
+          href={loginPath}
           onClick={handleBackClick}
           className="inline-flex min-h-hit items-center rounded-control px-1 font-ui text-text-primary focus-ring hover:underline"
         >
@@ -114,10 +114,6 @@ export function TwoFactorVerifyPage(): ReactElement {
 }
 
 export function TwoFactorSetupPage(): ReactElement {
-  const location = useRouterLocation();
-  const params = new URLSearchParams(location.search);
-  const appId = params.get("app_id")?.trim() || "sso";
-
   const [fetchState, setFetchState] = useState<SetupFetchState | null>(null);
   const [code, setCode] = useState("");
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -126,33 +122,30 @@ export function TwoFactorSetupPage(): ReactElement {
   useEffect(() => {
     let cancelled = false;
     const load = async (): Promise<void> => {
-      const qs = new URLSearchParams({ app_id: appId }).toString();
-      const res = await apiGet(`/api/auth/2fa/setup?${qs}`, TwoFactorSetupStateDataSchema);
+      const res = await apiGet("/api/auth/2fa/setup", TwoFactorSetupStateDataSchema);
       if (cancelled) {
         return;
       }
 
       if (!res.ok) {
         if (res.status === 401) {
-          const returnUrl = `/2fa/setup?${qs}`;
-          navigate(`/login?${buildAuthQuery(appId, returnUrl)}`, { replace: true });
+          navigate(buildAuthPath("/login", null, "/2fa/setup"), { replace: true });
           return;
         }
-        setFetchState({ kind: "error", appId, message: res.message });
+        setFetchState({ kind: "error", message: res.message });
         return;
       }
 
-      setFetchState({ kind: "loaded", appId, data: res.data });
+      setFetchState({ kind: "loaded", data: res.data });
     };
     void load();
     return () => {
       cancelled = true;
     };
-  }, [appId]);
+  }, []);
 
-  const activeFetchState = fetchState?.appId === appId ? fetchState : null;
-  const setupState = activeFetchState?.kind === "loaded" ? activeFetchState.data : null;
-  const loadError = activeFetchState?.kind === "error" ? activeFetchState.message : null;
+  const setupState = fetchState?.kind === "loaded" ? fetchState.data : null;
+  const loadError = fetchState?.kind === "error" ? fetchState.message : null;
 
   const handleBackClick = (event: MouseEvent<HTMLAnchorElement>): void => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
@@ -170,15 +163,13 @@ export function TwoFactorSetupPage(): ReactElement {
       return;
     }
 
-    const qs = new URLSearchParams({ app_id: appId }).toString();
     setIsSubmitting(true);
-    const res = await apiPost(`${endpoint}?${qs}`, parsed.output, SuccessMessageDataSchema);
+    const res = await apiPost(endpoint, parsed.output, SuccessMessageDataSchema);
     setIsSubmitting(false);
 
     if (!res.ok) {
       if (res.status === 401) {
-        const returnUrl = `/2fa/setup?${qs}`;
-        navigate(`/login?${buildAuthQuery(appId, returnUrl)}`, { replace: true });
+        navigate(buildAuthPath("/login", null, "/2fa/setup"), { replace: true });
         return;
       }
       setSubmitError(res.message);

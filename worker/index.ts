@@ -15,7 +15,7 @@ import { EmailQueueMessageSchema } from "@worker/services/email.service";
 import { AppError } from "@worker/types/errors";
 import type { HonoEnv } from "@worker/types/hono-env";
 import type { EmailQueueMessage } from "@worker/types/models";
-import { parseCookieHeaderAll } from "@worker/utils/cookie";
+import { parseCookieHeaderAll, SESSION_COOKIE_NAME } from "@worker/utils/cookie";
 import { createRuntimeServices, parseRetentionDays } from "@worker/utils/runtime";
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { Hono } from "hono";
@@ -141,7 +141,6 @@ authApiRoutes.post("/login", rateLimit(), (c) => AuthHandler.login(c));
 authApiRoutes.post("/register", rateLimit(), (c) => AuthHandler.register(c));
 authApiRoutes.post("/logout", rateLimit(), (c) => AuthSessionHandler.logout(c));
 authApiRoutes.post("/logout-all", rateLimit(), (c) => AuthSessionHandler.logoutAll(c));
-authApiRoutes.post("/logout-all-email", rateLimit(), (c) => AuthSessionHandler.logoutAllByEmail(c));
 
 authApiRoutes.post("/verify-email", rateLimit(), (c) => AuthHandler.verifyEmail(c));
 authApiRoutes.post("/forgot-password", rateLimit(), (c) => AuthPasswordHandler.forgotPassword(c));
@@ -224,21 +223,8 @@ function isInternalServiceBindingAdminFetch(request: Request, env: CloudflareBin
   return parsedUrl.hostname === "auth.internal" || parsedUrl.hostname === "derbent.internal";
 }
 
-function resolveSessionCookies(cookieHeader: string, appId: string): readonly string[] {
-  const candidates: string[] = [];
-  for (const appCookie of parseCookieHeaderAll(cookieHeader, `session_${appId}`)) {
-    if (!candidates.includes(appCookie)) {
-      candidates.push(appCookie);
-    }
-  }
-  if (appId !== "sso") {
-    for (const ssoCookie of parseCookieHeaderAll(cookieHeader, "session_sso")) {
-      if (!candidates.includes(ssoCookie)) {
-        candidates.push(ssoCookie);
-      }
-    }
-  }
-  return candidates;
+function resolveSessionCookies(cookieHeader: string): readonly string[] {
+  return parseCookieHeaderAll(cookieHeader, SESSION_COOKIE_NAME);
 }
 
 export { adminApp, app };
@@ -336,7 +322,7 @@ export default class DerbentWorker extends WorkerEntrypoint<CloudflareBindings> 
       };
     }
 
-    const candidates = resolveSessionCookies(cookieHeader, normalizedAppId);
+    const candidates = resolveSessionCookies(cookieHeader);
     if (candidates.length === 0) {
       return {
         ok: false,
@@ -390,18 +376,8 @@ export default class DerbentWorker extends WorkerEntrypoint<CloudflareBindings> 
   /**
    * Worker RPC endpoint for consuming Cloudflare Workers to revoke the active session.
    */
-  async logoutSession(cookieHeader: string, appId: string): Promise<RpcLogoutResult> {
-    const normalizedAppId = appId.trim();
-    if (!normalizedAppId) {
-      return {
-        ok: false,
-        status: 400,
-        code: "BAD_REQUEST",
-        message: "Missing appId",
-      };
-    }
-
-    const candidates = resolveSessionCookies(cookieHeader, normalizedAppId);
+  async logoutSession(cookieHeader: string): Promise<RpcLogoutResult> {
+    const candidates = resolveSessionCookies(cookieHeader);
     if (candidates.length === 0) {
       return {
         ok: false,
@@ -423,7 +399,7 @@ export default class DerbentWorker extends WorkerEntrypoint<CloudflareBindings> 
         if (!existingSession) {
           continue;
         }
-        await services.authService.logout(sessionId, normalizedAppId);
+        await services.authService.logout(sessionId);
         loggedOutAny = true;
       } catch (error: unknown) {
         lastError = error;

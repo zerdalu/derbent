@@ -1,13 +1,12 @@
 import { AuthAlert, AuthShell } from "@/components/auth-shell";
 import { apiGet, apiPost } from "@/utils/api-client";
-import { buildAuthQuery, navigate, scrubSearchParam, useRouterLocation } from "@/utils/router";
+import { buildAuthPath, navigate, scrubSearchParam, useRouterLocation } from "@/utils/router";
 import { KeyIcon } from "@phosphor-icons/react";
 import {
   ChangePasswordInputSchema,
   DashboardDataSchema,
   ForgotPasswordInputSchema,
   ResetPasswordInputSchema,
-  ResetPasswordResultDataSchema,
   SuccessMessageDataSchema,
 } from "@shared/schemas/auth";
 import { Button, ButtonVariants, Field, FieldLabel, Input, Progress } from "@ui/index";
@@ -15,15 +14,15 @@ import { useEffect, useState, type FormEvent, type MouseEvent, type ReactElement
 import * as v from "valibot";
 
 type ChangePasswordGateState =
-  | { readonly kind: "ready"; readonly appId: string; readonly hasPassword: boolean }
-  | { readonly kind: "error"; readonly appId: string; readonly message: string };
+  | { readonly kind: "ready"; readonly hasPassword: boolean }
+  | { readonly kind: "error"; readonly message: string };
 
 export function ForgotPasswordPage(): ReactElement {
   const location = useRouterLocation();
   const params = new URLSearchParams(location.search);
-  const appId = params.get("app_id")?.trim() || "sso";
+  const appId = params.get("app_id")?.trim() || null;
   const redirect = params.get("redirect") || "/";
-  const qs = buildAuthQuery(appId, redirect);
+  const loginPath = buildAuthPath("/login", appId, redirect);
 
   const [email, setEmail] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -35,12 +34,12 @@ export function ForgotPasswordPage(): ReactElement {
       return;
     }
     event.preventDefault();
-    navigate(`/login?${qs}`);
+    navigate(loginPath);
   };
 
   const submitForgot = async (): Promise<void> => {
     setError(null);
-    const parsed = v.safeParse(ForgotPasswordInputSchema, { email, appId });
+    const parsed = v.safeParse(ForgotPasswordInputSchema, { email });
     if (!parsed.success) {
       setError(parsed.issues[0]?.message ?? "Please enter a valid email address.");
       return;
@@ -72,7 +71,7 @@ export function ForgotPasswordPage(): ReactElement {
           variant={ButtonVariants.Secondary}
           className="w-full"
           onClick={() => {
-            navigate(`/login?${qs}`);
+            navigate(loginPath);
           }}
         >
           Return to sign in
@@ -109,7 +108,7 @@ export function ForgotPasswordPage(): ReactElement {
 
       <p className="text-center font-sans text-sm text-text-secondary">
         <a
-          href={`/login?${qs}`}
+          href={loginPath}
           onClick={handleBackClick}
           className="inline-flex min-h-hit items-center rounded-control px-1 font-ui text-text-primary focus-ring hover:underline"
         >
@@ -149,7 +148,7 @@ export function ResetPasswordPage(): ReactElement {
     }
 
     setIsSubmitting(true);
-    const res = await apiPost("/api/auth/reset-password", parsed.output, ResetPasswordResultDataSchema);
+    const res = await apiPost("/api/auth/reset-password", parsed.output, SuccessMessageDataSchema);
     setIsSubmitting(false);
 
     if (!res.ok) {
@@ -157,12 +156,7 @@ export function ResetPasswordPage(): ReactElement {
       return;
     }
 
-    const loginQs = new URLSearchParams({
-      app_id: res.data.appId,
-      redirect: "/",
-      success: "password_reset",
-    }).toString();
-    navigate(`/login?${loginQs}`);
+    navigate("/login?success=password_reset");
   };
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
@@ -236,10 +230,6 @@ export function ResetPasswordPage(): ReactElement {
 }
 
 export function ChangePasswordPage(): ReactElement {
-  const location = useRouterLocation();
-  const params = new URLSearchParams(location.search);
-  const appId = params.get("app_id")?.trim() || "sso";
-
   const [gateState, setGateState] = useState<ChangePasswordGateState | null>(null);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -256,34 +246,25 @@ export function ChangePasswordPage(): ReactElement {
       }
 
       if (!res.ok) {
-        setGateState({ kind: "error", appId, message: res.message });
+        setGateState({ kind: "error", message: res.message });
         return;
       }
 
-      const targetEntry = res.data.apps.find((entry) => entry.config.id === appId);
-      const ssoEntry = res.data.apps.find((entry) => entry.config.id === "sso");
-      const activeSession = targetEntry?.session ?? (appId !== "sso" ? ssoEntry?.session : null) ?? null;
-
-      if (!activeSession) {
-        const endpointQs = new URLSearchParams({ app_id: appId }).toString();
-        const returnUrl = `/change-password?${endpointQs}`;
-        navigate(`/login?${buildAuthQuery(appId, returnUrl)}`, { replace: true });
+      if (!res.data.session) {
+        navigate(buildAuthPath("/login", null, "/change-password"), { replace: true });
         return;
       }
 
       setGateState({
         kind: "ready",
-        appId,
-        hasPassword: activeSession.hasPassword,
+        hasPassword: res.data.session.hasPassword,
       });
     };
     void checkSession();
     return () => {
       cancelled = true;
     };
-  }, [appId]);
-
-  const activeGate = gateState?.appId === appId ? gateState : null;
+  }, []);
 
   const handleBackClick = (event: MouseEvent<HTMLAnchorElement>): void => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
@@ -306,27 +287,20 @@ export function ChangePasswordPage(): ReactElement {
       return;
     }
 
-    const endpointQs = new URLSearchParams({ app_id: appId }).toString();
     setIsSubmitting(true);
-    const res = await apiPost(`/api/auth/change-password?${endpointQs}`, parsed.output, SuccessMessageDataSchema);
+    const res = await apiPost("/api/auth/change-password", parsed.output, SuccessMessageDataSchema);
     setIsSubmitting(false);
 
     if (!res.ok) {
       if (res.status === 401) {
-        const returnUrl = `/change-password?${endpointQs}`;
-        navigate(`/login?${buildAuthQuery(appId, returnUrl)}`);
+        navigate(buildAuthPath("/login", null, "/change-password"));
         return;
       }
       setError(res.message);
       return;
     }
 
-    const loginQs = new URLSearchParams({
-      app_id: appId,
-      redirect: "/",
-      success: "password_changed",
-    }).toString();
-    navigate(`/login?${loginQs}`);
+    navigate("/login?success=password_changed");
   };
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
@@ -336,20 +310,20 @@ export function ChangePasswordPage(): ReactElement {
 
   return (
     <AuthShell title="Change password" subtitle="Update your password to keep your account secure.">
-      {activeGate?.kind === "error" ? <AuthAlert tone="danger">{activeGate.message}</AuthAlert> : null}
+      {gateState?.kind === "error" ? <AuthAlert tone="danger">{gateState.message}</AuthAlert> : null}
       {error ? <AuthAlert tone="danger">{error}</AuthAlert> : null}
 
-      {activeGate === null ? (
+      {gateState === null ? (
         <div className="py-3">
           <Progress value={null} label="Checking session..." />
         </div>
       ) : null}
 
-      {activeGate?.kind === "ready" && !activeGate.hasPassword ? (
+      {gateState?.kind === "ready" && !gateState.hasPassword ? (
         <AuthAlert tone="info">Password changes are not available for OAuth-only accounts.</AuthAlert>
       ) : null}
 
-      {activeGate?.kind === "ready" && activeGate.hasPassword ? (
+      {gateState?.kind === "ready" && gateState.hasPassword ? (
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           <Field>
             <FieldLabel htmlFor="current-password">Current Password</FieldLabel>

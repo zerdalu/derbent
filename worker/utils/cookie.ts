@@ -1,6 +1,8 @@
 import type { DerbentConfig } from "@worker/types/models";
 import type { CookieOptions } from "hono/utils/cookie";
 
+export const SESSION_COOKIE_NAME = "derbent_session";
+
 const DEFAULT_MAX_COOKIE_VALUES = 4;
 const MAX_COOKIE_HEADER_PAIRS = 64;
 

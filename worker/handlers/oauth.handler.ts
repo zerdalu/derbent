@@ -1,7 +1,7 @@
 import { TWO_FACTOR_CHALLENGE_COOKIE } from "@worker/handlers/auth-two-factor.handler";
 import { AppError } from "@worker/types/errors";
 import type { HonoEnv } from "@worker/types/hono-env";
-import { buildCookieOptions, buildHostCookieOptions } from "@worker/utils/cookie";
+import { buildCookieOptions, buildHostCookieOptions, SESSION_COOKIE_NAME } from "@worker/utils/cookie";
 import {
   computePkceChallenge,
   constantTimeEqual,
@@ -10,7 +10,7 @@ import {
   generatePkceVerifier,
 } from "@worker/utils/crypto";
 import {
-  clearConflictingSessions,
+  clearCurrentSessions,
   getClientInfo,
   resolveAllowedOriginsForApp,
   resolveTargetApp,
@@ -23,7 +23,7 @@ import * as v from "valibot";
 const OAUTH_FETCH_TIMEOUT_MS = 10000;
 
 const OAuthStateSchema = v.object({
-  appId: v.optional(v.string(), "sso"),
+  appId: v.optional(v.nullable(v.string()), null),
   redirect: v.optional(v.string(), "/"),
   nonce: v.string(),
 });
@@ -67,8 +67,20 @@ const GoogleOidcUserInfoSchema = v.object({
   picture: v.optional(v.string()),
 });
 
+function buildRedirectQuery(redirect: string, appId: string | null, error?: string): string {
+  const params = new URLSearchParams();
+  if (appId) {
+    params.set("app_id", appId);
+  }
+  params.set("redirect", redirect);
+  if (error) {
+    params.set("error", error);
+  }
+  return params.toString();
+}
+
 function decodeOAuthState(c: Context<HonoEnv>, rawState: string | undefined): OAuthState {
-  const fallback: OAuthState = { appId: "sso", redirect: "/", nonce: "" };
+  const fallback: OAuthState = { appId: null, redirect: "/", nonce: "" };
   if (!rawState) {
     return fallback;
   }
@@ -114,7 +126,7 @@ function resolveOAuthErrorCode(error: unknown, provider: "github" | "google"): s
       if (lower.includes("registration")) {
         return "signups_disabled";
       }
-      if (lower.includes("login") || lower.includes("single sign-on")) {
+      if (lower.includes("login")) {
         return "logins_disabled";
       }
     }
@@ -125,29 +137,14 @@ function resolveOAuthErrorCode(error: unknown, provider: "github" | "google"): s
 export class OAuthHandler {
   static async handleGitHubLogin(c: Context<HonoEnv>): Promise<Response> {
     const config = c.get("config");
-    const resolved = await resolveTargetApp(
-      c.get("appRepo"),
-      c.req.query("app_id"),
-      c.req.query("redirect"),
-      config.APP_ENV,
-    );
+    const resolved = await resolveTargetApp(c.get("appRepo"), config, c.req.query("app_id"), c.req.query("redirect"));
 
-    if (resolved.app.allow_logins === 0) {
-      const qs = new URLSearchParams({
-        app_id: resolved.appId,
-        redirect: resolved.redirect,
-        error: "logins_disabled",
-      }).toString();
-      return c.redirect(`/login?${qs}`);
+    if (!resolved.allowLogins) {
+      return c.redirect(`/login?${buildRedirectQuery(resolved.redirect, resolved.appId, "logins_disabled")}`);
     }
 
     if (!config.GITHUB_CLIENT_ID || !config.GITHUB_CLIENT_SECRET) {
-      const qs = new URLSearchParams({
-        app_id: resolved.appId,
-        redirect: resolved.redirect,
-        error: "github_not_configured",
-      }).toString();
-      return c.redirect(`/login?${qs}`);
+      return c.redirect(`/login?${buildRedirectQuery(resolved.redirect, resolved.appId, "github_not_configured")}`);
     }
 
     const nonce = crypto.randomUUID();
@@ -181,21 +178,22 @@ export class OAuthHandler {
     deleteCookie(c, "github_oauth_state", buildHostCookieOptions(config));
 
     const parsedState = decodeOAuthState(c, state);
-    const appId = parsedState.appId || "sso";
-    const targetApp = await appRepo.findById(appId);
-    const allowedOrigins: readonly string[] = targetApp
-      ? await resolveAllowedOriginsForApp(appRepo, targetApp, config.APP_ENV)
-      : [];
+    const appId = parsedState.appId?.trim() || null;
+    let allowedOrigins: readonly string[];
+    if (appId !== null) {
+      const targetApp = await appRepo.findById(appId);
+      allowedOrigins = targetApp ? await resolveAllowedOriginsForApp(appRepo, targetApp, config.APP_ENV) : [];
+    } else {
+      allowedOrigins = await resolveAllowedOriginsForApp(appRepo, null, config.APP_ENV);
+    }
     const redirect = sanitizeRedirect(parsedState.redirect, allowedOrigins);
 
     if (!config.GITHUB_CLIENT_ID || !config.GITHUB_CLIENT_SECRET) {
-      const qs = new URLSearchParams({ app_id: appId, redirect, error: "github_not_configured" }).toString();
-      return c.redirect(`/login?${qs}`);
+      return c.redirect(`/login?${buildRedirectQuery(redirect, appId, "github_not_configured")}`);
     }
 
     if (!code || !state) {
-      const qs = new URLSearchParams({ app_id: appId, redirect }).toString();
-      return c.redirect(`/login?${qs}`);
+      return c.redirect(`/login?${buildRedirectQuery(redirect, appId)}`);
     }
 
     const isNonceValid =
@@ -203,8 +201,7 @@ export class OAuthHandler {
       (await constantTimeEqual(storedCookie?.nonce ?? "", parsedState.nonce));
 
     if (!isNonceValid || !storedCookie) {
-      const qs = new URLSearchParams({ app_id: appId, redirect, error: "github_failed" }).toString();
-      return c.redirect(`/login?${qs}`);
+      return c.redirect(`/login?${buildRedirectQuery(redirect, appId, "github_failed")}`);
     }
 
     try {
@@ -263,15 +260,11 @@ export class OAuthHandler {
 
       if (loginResult.requires2FA) {
         setCookie(c, TWO_FACTOR_CHALLENGE_COOKIE, loginResult.twoFactorToken, buildHostCookieOptions(config, 300));
-        const qs = new URLSearchParams({
-          app_id: appId,
-          redirect,
-        }).toString();
-        return c.redirect(`/2fa/verify?${qs}`);
+        return c.redirect(`/2fa/verify?${buildRedirectQuery(redirect, appId)}`);
       }
 
-      await clearConflictingSessions(c, loginResult.app);
-      setCookie(c, `session_${loginResult.app}`, loginResult.sessionId, buildCookieOptions(config, 86400));
+      await clearCurrentSessions(c);
+      setCookie(c, SESSION_COOKIE_NAME, loginResult.sessionId, buildCookieOptions(config, 86400));
 
       return c.redirect(redirect);
     } catch (error: unknown) {
@@ -281,36 +274,20 @@ export class OAuthHandler {
         c.get("logger").error(`GitHub authentication callback error: ${error.message}`, error);
       }
       const errorCode = resolveOAuthErrorCode(error, "github");
-      const qs = new URLSearchParams({ app_id: appId, redirect, error: errorCode }).toString();
-      return c.redirect(`/login?${qs}`);
+      return c.redirect(`/login?${buildRedirectQuery(redirect, appId, errorCode)}`);
     }
   }
 
   static async handleGoogleLogin(c: Context<HonoEnv>): Promise<Response> {
     const config = c.get("config");
-    const resolved = await resolveTargetApp(
-      c.get("appRepo"),
-      c.req.query("app_id"),
-      c.req.query("redirect"),
-      config.APP_ENV,
-    );
+    const resolved = await resolveTargetApp(c.get("appRepo"), config, c.req.query("app_id"), c.req.query("redirect"));
 
-    if (resolved.app.allow_logins === 0) {
-      const qs = new URLSearchParams({
-        app_id: resolved.appId,
-        redirect: resolved.redirect,
-        error: "logins_disabled",
-      }).toString();
-      return c.redirect(`/login?${qs}`);
+    if (!resolved.allowLogins) {
+      return c.redirect(`/login?${buildRedirectQuery(resolved.redirect, resolved.appId, "logins_disabled")}`);
     }
 
     if (!config.GOOGLE_CLIENT_ID || !config.GOOGLE_CLIENT_SECRET) {
-      const qs = new URLSearchParams({
-        app_id: resolved.appId,
-        redirect: resolved.redirect,
-        error: "google_not_configured",
-      }).toString();
-      return c.redirect(`/login?${qs}`);
+      return c.redirect(`/login?${buildRedirectQuery(resolved.redirect, resolved.appId, "google_not_configured")}`);
     }
 
     const nonce = crypto.randomUUID();
@@ -345,21 +322,22 @@ export class OAuthHandler {
     deleteCookie(c, "google_oauth_state", buildHostCookieOptions(config));
 
     const parsedState = decodeOAuthState(c, state);
-    const appId = parsedState.appId || "sso";
-    const targetApp = await appRepo.findById(appId);
-    const allowedOrigins: readonly string[] = targetApp
-      ? await resolveAllowedOriginsForApp(appRepo, targetApp, config.APP_ENV)
-      : [];
+    const appId = parsedState.appId?.trim() || null;
+    let allowedOrigins: readonly string[];
+    if (appId !== null) {
+      const targetApp = await appRepo.findById(appId);
+      allowedOrigins = targetApp ? await resolveAllowedOriginsForApp(appRepo, targetApp, config.APP_ENV) : [];
+    } else {
+      allowedOrigins = await resolveAllowedOriginsForApp(appRepo, null, config.APP_ENV);
+    }
     const redirect = sanitizeRedirect(parsedState.redirect, allowedOrigins);
 
     if (!config.GOOGLE_CLIENT_ID || !config.GOOGLE_CLIENT_SECRET) {
-      const qs = new URLSearchParams({ app_id: appId, redirect, error: "google_not_configured" }).toString();
-      return c.redirect(`/login?${qs}`);
+      return c.redirect(`/login?${buildRedirectQuery(redirect, appId, "google_not_configured")}`);
     }
 
     if (!code || !state) {
-      const qs = new URLSearchParams({ app_id: appId, redirect }).toString();
-      return c.redirect(`/login?${qs}`);
+      return c.redirect(`/login?${buildRedirectQuery(redirect, appId)}`);
     }
 
     const isNonceValid =
@@ -367,8 +345,7 @@ export class OAuthHandler {
       (await constantTimeEqual(storedCookie?.nonce ?? "", parsedState.nonce));
 
     if (!isNonceValid || !storedCookie) {
-      const qs = new URLSearchParams({ app_id: appId, redirect, error: "google_failed" }).toString();
-      return c.redirect(`/login?${qs}`);
+      return c.redirect(`/login?${buildRedirectQuery(redirect, appId, "google_failed")}`);
     }
 
     try {
@@ -422,15 +399,11 @@ export class OAuthHandler {
 
       if (loginResult.requires2FA) {
         setCookie(c, TWO_FACTOR_CHALLENGE_COOKIE, loginResult.twoFactorToken, buildHostCookieOptions(config, 300));
-        const qs = new URLSearchParams({
-          app_id: appId,
-          redirect,
-        }).toString();
-        return c.redirect(`/2fa/verify?${qs}`);
+        return c.redirect(`/2fa/verify?${buildRedirectQuery(redirect, appId)}`);
       }
 
-      await clearConflictingSessions(c, loginResult.app);
-      setCookie(c, `session_${loginResult.app}`, loginResult.sessionId, buildCookieOptions(config, 86400));
+      await clearCurrentSessions(c);
+      setCookie(c, SESSION_COOKIE_NAME, loginResult.sessionId, buildCookieOptions(config, 86400));
 
       return c.redirect(redirect);
     } catch (error: unknown) {
@@ -440,8 +413,7 @@ export class OAuthHandler {
         c.get("logger").error(`Google authentication callback error: ${error.message}`, error);
       }
       const errorCode = resolveOAuthErrorCode(error, "google");
-      const qs = new URLSearchParams({ app_id: appId, redirect, error: errorCode }).toString();
-      return c.redirect(`/login?${qs}`);
+      return c.redirect(`/login?${buildRedirectQuery(redirect, appId, errorCode)}`);
     }
   }
 }

@@ -1,4 +1,5 @@
 import type { ApiResponse } from "@shared/types/api-response";
+import { isConfigFlagEnabled } from "@worker/middleware/config.middleware";
 import { AppRepository } from "@worker/repositories/app.repository";
 import { AuditLogRepository } from "@worker/repositories/audit-log.repository";
 import { LoginAttemptRepository } from "@worker/repositories/login-attempt.repository";
@@ -13,11 +14,10 @@ import { EmailService } from "@worker/services/email.service";
 import { AppError } from "@worker/types/errors";
 import type { HonoEnv } from "@worker/types/hono-env";
 import type { AdminActorContext, AppRecord, DerbentConfig } from "@worker/types/models";
-import { buildCookieOptions, parseCookieHeaderAll } from "@worker/utils/cookie";
+import { parseCookieHeaderAll, SESSION_COOKIE_NAME } from "@worker/utils/cookie";
 import { Logger } from "@worker/utils/logger";
 import { sanitizeRedirect } from "@worker/utils/url";
 import type { Context } from "hono";
-import { deleteCookie } from "hono/cookie";
 
 const MAX_PBKDF2_ITERATIONS = 100000;
 const MIN_PBKDF2_ITERATIONS = 10000;
@@ -39,10 +39,12 @@ export interface RuntimeServices {
 }
 
 export interface ResolvedAppContext {
-  readonly app: AppRecord;
-  readonly appId: string;
+  readonly app: AppRecord | null;
+  readonly appId: string | null;
   readonly appName: string;
   readonly redirect: string;
+  readonly allowSignups: boolean;
+  readonly allowLogins: boolean;
 }
 
 export function parseHashIterations(raw: string): number {
@@ -90,6 +92,8 @@ export function createRuntimeServices(
   );
 
   const hashIterations = parseHashIterations(config.PBKDF2_ITERATIONS);
+  const globalAllowLogins = isConfigFlagEnabled(config.ALLOW_LOGINS, true);
+  const globalAllowSignups = isConfigFlagEnabled(config.ALLOW_SIGNUPS, true);
 
   const authService = new AuthService(
     userRepo,
@@ -102,6 +106,8 @@ export function createRuntimeServices(
     loginAttemptRepo,
     hashIterations,
     env.DERBENT_ENCRYPTION_KEY,
+    globalAllowLogins,
+    globalAllowSignups,
   );
 
   const adminService = new AdminService(
@@ -159,15 +165,15 @@ export function getAllowedAppOrigins(appRecord: AppRecord, appEnv?: string): rea
 
 export async function resolveAllowedOriginsForApp(
   appRepo: AppRepository,
-  appRecord: AppRecord,
+  appRecord: AppRecord | null,
   appEnv?: string,
 ): Promise<readonly string[]> {
-  if (appRecord.id !== "sso") {
+  if (appRecord !== null) {
     return getAllowedAppOrigins(appRecord, appEnv);
   }
 
   const allApps = await appRepo.findAll();
-  const origins = new Set<string>(getAllowedAppOrigins(appRecord, appEnv));
+  const origins = new Set<string>();
   for (const candidate of allApps) {
     if (candidate.allow_logins === 1) {
       for (const origin of getAllowedAppOrigins(candidate, appEnv)) {
@@ -180,98 +186,66 @@ export async function resolveAllowedOriginsForApp(
 
 export async function resolveTargetApp(
   appRepo: AppRepository,
-  rawAppId?: string,
+  config: DerbentConfig,
+  rawAppId?: string | null,
   rawRedirect?: string,
-  appEnv?: string,
   strictAppId = false,
 ): Promise<ResolvedAppContext> {
-  const targetId = rawAppId?.trim() || "sso";
-  let appRecord = await appRepo.findById(targetId);
+  const targetId = rawAppId?.trim() || null;
+  const globalAllowLogins = isConfigFlagEnabled(config.ALLOW_LOGINS, true);
+  const globalAllowSignups = isConfigFlagEnabled(config.ALLOW_SIGNUPS, true);
 
-  if (!appRecord) {
-    if (strictAppId && targetId !== "sso") {
-      throw new AppError("Target application was not found.", 404, "APP_NOT_FOUND");
+  if (targetId !== null) {
+    const appRecord = await appRepo.findById(targetId);
+    if (!appRecord) {
+      if (strictAppId) {
+        throw new AppError("Target application was not found.", 404, "APP_NOT_FOUND");
+      }
+      return {
+        app: null,
+        appId: null,
+        appName: config.APP_NAME,
+        redirect: sanitizeRedirect(rawRedirect ?? "/", []),
+        allowSignups: globalAllowSignups,
+        allowLogins: globalAllowLogins,
+      };
     }
-    appRecord = await appRepo.findById("sso");
+
+    const allowedOrigins = getAllowedAppOrigins(appRecord, config.APP_ENV);
+    const redirect = sanitizeRedirect(rawRedirect ?? "/", allowedOrigins);
+    return {
+      app: appRecord,
+      appId: appRecord.id,
+      appName: appRecord.name,
+      redirect,
+      allowSignups: globalAllowSignups && appRecord.allow_signups === 1,
+      allowLogins: globalAllowLogins && appRecord.allow_logins === 1,
+    };
   }
 
-  if (!appRecord) {
-    throw new AppError("SSO app configuration is missing.", 500);
-  }
-
-  const allowedOrigins = await resolveAllowedOriginsForApp(appRepo, appRecord, appEnv);
+  const allowedOrigins = await resolveAllowedOriginsForApp(appRepo, null, config.APP_ENV);
   const redirect = sanitizeRedirect(rawRedirect ?? "/", allowedOrigins);
-
   return {
-    app: appRecord,
-    appId: appRecord.id,
-    appName: appRecord.name,
+    app: null,
+    appId: null,
+    appName: config.APP_NAME,
     redirect,
+    allowSignups: globalAllowSignups,
+    allowLogins: globalAllowLogins,
   };
 }
 
-export async function clearConflictingSessions(c: Context<HonoEnv>, newlyLoggedInApp: string): Promise<void> {
+export async function clearCurrentSessions(c: Context<HonoEnv>): Promise<void> {
   const authService = c.get("authService");
-  const appRepo = c.get("appRepo");
   const logger = c.get("logger");
-  const cookieOpts = buildCookieOptions(c.get("config"));
   const cookieHeader = c.req.header("Cookie") ?? "";
 
-  if (newlyLoggedInApp === "sso") {
-    for (const existingSsoSessionId of parseCookieHeaderAll(cookieHeader, "session_sso")) {
-      try {
-        await authService.logout(existingSsoSessionId);
-      } catch (error: unknown) {
-        if (error instanceof Error) {
-          logger.warn(`Failed to clean up previous SSO session: ${error.message}`);
-        }
-      }
-    }
-
-    const allApps = await appRepo.findAll();
-    for (const app of allApps) {
-      if (app.id === "sso") {
-        continue;
-      }
-
-      const cookieName = `session_${app.id}`;
-      const existingSessionIds = parseCookieHeaderAll(cookieHeader, cookieName);
-      if (existingSessionIds.length > 0) {
-        for (const existingSessionId of existingSessionIds) {
-          try {
-            await authService.logout(existingSessionId);
-          } catch (error: unknown) {
-            if (error instanceof Error) {
-              logger.warn(`Failed to clean up conflicting session ${cookieName}: ${error.message}`);
-            }
-          }
-        }
-        deleteCookie(c, cookieName, cookieOpts);
-      }
-    }
-    return;
-  }
-
-  const ssoSessionIds = parseCookieHeaderAll(cookieHeader, "session_sso");
-  if (ssoSessionIds.length > 0) {
-    for (const ssoSessionId of ssoSessionIds) {
-      try {
-        await authService.logout(ssoSessionId);
-      } catch (error: unknown) {
-        if (error instanceof Error) {
-          logger.warn(`Failed to clean up SSO session: ${error.message}`);
-        }
-      }
-    }
-    deleteCookie(c, "session_sso", cookieOpts);
-  }
-
-  for (const currentAppSessionId of parseCookieHeaderAll(cookieHeader, `session_${newlyLoggedInApp}`)) {
+  for (const existingSessionId of parseCookieHeaderAll(cookieHeader, SESSION_COOKIE_NAME)) {
     try {
-      await authService.logout(currentAppSessionId);
+      await authService.logout(existingSessionId);
     } catch (error: unknown) {
       if (error instanceof Error) {
-        logger.warn(`Failed to clean up current app session: ${error.message}`);
+        logger.warn(`Failed to clean up previous session: ${error.message}`);
       }
     }
   }

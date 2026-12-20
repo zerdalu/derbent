@@ -1,9 +1,15 @@
+import { DashboardDataSchema } from "@shared/schemas/auth";
 import DerbentWorker, { adminApp, app } from "@worker/index";
 import { clearDynamicConfigCache } from "@worker/middleware/config.middleware";
 import { AppRepository, clearAppsCache } from "@worker/repositories/app.repository";
 import { UserRepository } from "@worker/repositories/user.repository";
 import type { AppRecord, DerbentConfig, UserRecord } from "@worker/types/models";
-import { buildCookieOptions, buildHostCookieOptions, parseCookieHeaderAll } from "@worker/utils/cookie";
+import {
+  buildCookieOptions,
+  buildHostCookieOptions,
+  parseCookieHeaderAll,
+  SESSION_COOKIE_NAME,
+} from "@worker/utils/cookie";
 import { decryptKV, decryptTotpSecret, encryptKV, encryptTotpSecret, hashPassword } from "@worker/utils/crypto";
 import * as v from "valibot";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -26,9 +32,8 @@ const ErrorResponseSchema = v.object({
 
 const LoginSuccessResponseSchema = v.object({
   success: v.literal(true),
-  data: v.object({
+  data: v.strictObject({
     status: v.literal("authenticated"),
-    appId: v.string(),
     redirect: v.string(),
   }),
 });
@@ -37,7 +42,7 @@ const LoginRequiresTwoFactorResponseSchema = v.object({
   success: v.literal(true),
   data: v.strictObject({
     status: v.literal("requires_2fa"),
-    appId: v.string(),
+    appId: v.nullable(v.string()),
     redirect: v.string(),
   }),
 });
@@ -49,27 +54,48 @@ const RegisterResponseSchema = v.object({
   }),
 });
 
+const DashboardResponseSchema = v.object({
+  success: v.literal(true),
+  data: DashboardDataSchema,
+});
+
 const AdminAppsResponseSchema = v.object({
   success: v.literal(true),
   data: v.array(
     v.object({
       id: v.string(),
       name: v.string(),
+      show_on_dashboard: v.union([v.literal(0), v.literal(1)]),
     }),
   ),
 });
 
-const SSO_APP: AppRecord = {
-  id: "sso",
-  name: "Single sign-on",
-  description: "Your one account for all our apps.",
+const SAMPLE_APP: AppRecord = {
+  id: "lafyeri",
+  name: "Lafyeri",
+  description: "A comment engine for the edge",
   icon: null,
-  prod_url: "https://derbent.zerdalu.com",
-  dev_url: "http://localhost:7777",
+  prod_url: "https://lafyeri.zerdalu.com",
+  dev_url: "http://localhost:7101",
   allow_signups: 1,
   allow_logins: 1,
+  show_on_dashboard: 1,
   created_at: "2026-01-01 00:00:00",
   updated_at: "2026-01-01 00:00:00",
+};
+
+const HIDDEN_APP: AppRecord = {
+  id: "internal-admin",
+  name: "Internal Admin",
+  description: "Internal operations panel",
+  icon: null,
+  prod_url: "https://admin.zerdalu.com",
+  dev_url: "http://localhost:7200",
+  allow_signups: 0,
+  allow_logins: 1,
+  show_on_dashboard: 0,
+  created_at: "2026-01-02 00:00:00",
+  updated_at: "2026-01-02 00:00:00",
 };
 
 interface AuditEntry {
@@ -104,7 +130,7 @@ function asString(value: unknown): string {
 }
 
 function createMockDb(options: MockDbOptions = {}): D1Database {
-  const apps = new Map<string, AppRecord>((options.apps ?? [SSO_APP]).map((entry) => [entry.id, entry]));
+  const apps = new Map<string, AppRecord>((options.apps ?? [SAMPLE_APP]).map((entry) => [entry.id, entry]));
   const users = new Map<string, UserRecord>((options.users ?? []).map((entry) => [entry.id, entry]));
   const counters = new Map<string, { count: number; expiresAt: number }>();
   const tokens = new Map<string, { payload: string; attempts: number; expiresAt: number }>();
@@ -165,24 +191,14 @@ function createMockDb(options: MockDbOptions = {}): D1Database {
         return { payload: existing.payload, attempts: existing.attempts } as T;
       }
 
-      if (normalizedSql.startsWith("SELECT * FROM users WHERE email = ? AND (app = ? OR app = 'sso')")) {
-        const email = asString(boundArgs[0]);
-        const appId = asString(boundArgs[1]);
-        const matches = Array.from(users.values())
-          .filter((entry) => entry.email === email && (entry.app === appId || entry.app === "sso"))
-          .sort((a, b) => {
-            if (b.email_verified !== a.email_verified) {
-              return b.email_verified - a.email_verified;
-            }
-            return Number(b.app === "sso") - Number(a.app === "sso");
-          });
-        return (matches[0] ?? null) as T | null;
+      if (normalizedSql.startsWith("SELECT * FROM users WHERE id = ?")) {
+        const id = asString(boundArgs[0]);
+        return (users.get(id) ?? null) as T | null;
       }
 
-      if (normalizedSql.startsWith("SELECT * FROM users WHERE email = ? AND app = ?")) {
+      if (normalizedSql.startsWith("SELECT * FROM users WHERE email = ?")) {
         const email = asString(boundArgs[0]);
-        const appId = asString(boundArgs[1]);
-        const match = Array.from(users.values()).find((entry) => entry.email === email && entry.app === appId);
+        const match = Array.from(users.values()).find((entry) => entry.email === email);
         return (match ?? null) as T | null;
       }
 
@@ -341,6 +357,8 @@ function createTestEnv(overrides: Partial<CloudflareBindings> = {}): CloudflareB
     APP_NAME: "Derbent",
     BASE_URL: "http://localhost:7777",
     USE_DYNAMIC_CONFIG: "true",
+    ALLOW_SIGNUPS: "true",
+    ALLOW_LOGINS: "true",
     PBKDF2_ITERATIONS: "100000",
     AUDIT_LOG_RETENTION_DAYS: "30",
     COOKIE_DOMAIN: "localhost",
@@ -453,6 +471,7 @@ describe("worker API", () => {
     expect(rpcResponse.status).toBe(200);
     const appsPayload = v.parse(AdminAppsResponseSchema, await rpcResponse.json());
     expect(appsPayload.data).toHaveLength(1);
+    expect(appsPayload.data[0]?.id).toBe("lafyeri");
     expect(Array.from(store.keys()).some((k) => k.startsWith("admin_auth_blocked:"))).toBe(false);
 
     // Invalid Bearer key via adminApp -> 401 and records admin_auth_failed audit log
@@ -479,6 +498,8 @@ describe("cookie options and crypto helpers", () => {
       APP_NAME: "Derbent",
       BASE_URL: "http://localhost:7777",
       COOKIE_DOMAIN: "localhost",
+      ALLOW_SIGNUPS: "true",
+      ALLOW_LOGINS: "true",
       PBKDF2_ITERATIONS: "10000",
       AUDIT_LOG_RETENTION_DAYS: "30",
     };
@@ -498,6 +519,8 @@ describe("cookie options and crypto helpers", () => {
       APP_NAME: "Derbent",
       BASE_URL: "https://derbent.zerdalu.com",
       COOKIE_DOMAIN: ".zerdalu.com",
+      ALLOW_SIGNUPS: "true",
+      ALLOW_LOGINS: "true",
       PBKDF2_ITERATIONS: "100000",
       AUDIT_LOG_RETENTION_DAYS: "30",
     };
@@ -512,8 +535,8 @@ describe("cookie options and crypto helpers", () => {
   });
 
   it("caps parseCookieHeaderAll to prevent KV read amplification DoS", (): void => {
-    const stuffedHeader = Array.from({ length: 25 }, (_, i) => `session_sso=fake-token-${i}`).join("; ");
-    const parsed = parseCookieHeaderAll(stuffedHeader, "session_sso");
+    const stuffedHeader = Array.from({ length: 25 }, (_, i) => `${SESSION_COOKIE_NAME}=fake-token-${i}`).join("; ");
+    const parsed = parseCookieHeaderAll(stuffedHeader, SESSION_COOKIE_NAME);
     expect(parsed).toHaveLength(4);
   });
 
@@ -532,11 +555,10 @@ describe("cookie options and crypto helpers", () => {
 });
 
 describe("auth flows and KV caching", () => {
-  it("authenticates password login in local dev without writing redundant user_ver KV keys", async (): Promise<void> => {
+  it("authenticates password login using derbent_session cookie without writing redundant user_ver KV keys", async (): Promise<void> => {
     const phash = await hashPassword("correct-horse-battery", 100000);
     const user: UserRecord = {
       id: "user-1",
-      app: "sso",
       email: "user@example.com",
       email_verified: 1,
       phash,
@@ -568,7 +590,6 @@ describe("auth flows and KV caching", () => {
         body: JSON.stringify({
           email: "user@example.com",
           password: "correct-horse-battery",
-          appId: "sso",
           redirect: "/",
         }),
       },
@@ -579,12 +600,11 @@ describe("auth flows and KV caching", () => {
     const payload = v.parse(LoginSuccessResponseSchema, await response.json());
     expect(payload.data).toEqual({
       status: "authenticated",
-      appId: "sso",
       redirect: "/",
     });
 
     const setCookieHeader = response.headers.get("set-cookie") ?? "";
-    expect(setCookieHeader).toContain("session_sso=");
+    expect(setCookieHeader).toContain(`${SESSION_COOKIE_NAME}=`);
     expect(setCookieHeader).toContain("HttpOnly");
     expect(setCookieHeader).not.toContain("Secure");
     expect(setCookieHeader).not.toContain("Domain=");
@@ -593,6 +613,160 @@ describe("auth flows and KV caching", () => {
     expect(storedSessionKeys).toHaveLength(1);
     const storedUserVerKeys = Array.from(store.keys()).filter((key) => key.startsWith("user_ver:"));
     expect(storedUserVerKeys).toHaveLength(0);
+
+    // Verify RPC verifySession works with the issued derbent_session cookie across apps and omits appId
+    const cookieMatch = setCookieHeader.match(/derbent_session=([^;]+)/);
+    expect(cookieMatch?.[1]).toBeTruthy();
+    const cookieHeader = `${SESSION_COOKIE_NAME}=${cookieMatch?.[1] ?? ""}`;
+    const worker = new DerbentWorker(createMockExecutionContext(), env);
+
+    const verified = await worker.verifySession(cookieHeader, "lafyeri", "127.0.0.1", "Vitest-Agent");
+    expect(verified.ok).toBe(true);
+    if (verified.ok) {
+      expect(verified.session.userId).toBe("user-1");
+      expect(verified.session.email).toBe("user@example.com");
+      expect("appId" in verified.session).toBe(false);
+    }
+
+    const loggedOut = await worker.logoutSession(cookieHeader);
+    expect(loggedOut).toEqual({ ok: true });
+
+    const afterLogout = await worker.verifySession(cookieHeader, "lafyeri", "127.0.0.1", "Vitest-Agent");
+    expect(afterLogout.ok).toBe(false);
+  });
+
+  it("hides apps with show_on_dashboard=0 from GET /api/auth/dashboard while still allowing RPC verification", async (): Promise<void> => {
+    const phash = await hashPassword("correct-horse-battery", 100000);
+    const user: UserRecord = {
+      id: "user-hidden",
+      email: "admin@example.com",
+      email_verified: 1,
+      phash,
+      token_version: 1,
+      metadata: "{}",
+      two_factor_secret: null,
+      two_factor_enabled: 0,
+      is_locked: 0,
+      created_at: "2026-01-01 00:00:00",
+      updated_at: "2026-01-01 00:00:00",
+    };
+
+    const { kv } = createMockKv();
+    const env = createTestEnv({
+      DB: createMockDb({ users: [user], apps: [SAMPLE_APP, HIDDEN_APP] }),
+      KV: kv,
+    });
+
+    const loginRes = await app.request(
+      "http://localhost:7777/api/auth/login",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "http://localhost:7777",
+          "Sec-Fetch-Site": "same-origin",
+          "User-Agent": "Vitest-Agent",
+        },
+        body: JSON.stringify({
+          email: "admin@example.com",
+          password: "correct-horse-battery",
+          appId: "internal-admin",
+          redirect: "http://localhost:7200/home",
+        }),
+      },
+      env,
+    );
+    expect(loginRes.status).toBe(200);
+    const loginData = v.parse(LoginSuccessResponseSchema, await loginRes.json());
+    expect(loginData.data.redirect).toBe("http://localhost:7200/home");
+
+    const cookieMatch = (loginRes.headers.get("set-cookie") ?? "").match(/derbent_session=([^;]+)/);
+    const cookieHeader = `${SESSION_COOKIE_NAME}=${cookieMatch?.[1] ?? ""}`;
+
+    const dashboardRes = await app.request(
+      "http://localhost:7777/api/auth/dashboard",
+      {
+        headers: {
+          Cookie: cookieHeader,
+          "User-Agent": "Vitest-Agent",
+        },
+      },
+      env,
+    );
+    expect(dashboardRes.status).toBe(200);
+    const dashboardPayload = v.parse(DashboardResponseSchema, await dashboardRes.json());
+    expect(dashboardPayload.data.session?.email).toBe("admin@example.com");
+    expect(dashboardPayload.data.apps.map((entry) => entry.id)).toEqual(["lafyeri"]);
+
+    const worker = new DerbentWorker(createMockExecutionContext(), env);
+    const verifyHidden = await worker.verifySession(cookieHeader, "internal-admin", "127.0.0.1", "Vitest-Agent");
+    expect(verifyHidden.ok).toBe(true);
+  });
+
+  it("enforces global ALLOW_LOGINS and ALLOW_SIGNUPS flags across auth and RPC routes", async (): Promise<void> => {
+    const phash = await hashPassword("correct-horse-battery", 100000);
+    const user: UserRecord = {
+      id: "user-disabled",
+      email: "user@example.com",
+      email_verified: 1,
+      phash,
+      token_version: 1,
+      metadata: "{}",
+      two_factor_secret: null,
+      two_factor_enabled: 0,
+      is_locked: 0,
+      created_at: "2026-01-01 00:00:00",
+      updated_at: "2026-01-01 00:00:00",
+    };
+
+    const disabledEnv = createTestEnv({
+      ALLOW_LOGINS: "false",
+      ALLOW_SIGNUPS: "false",
+      DB: createMockDb({ users: [user] }),
+    });
+
+    const loginRes = await app.request(
+      "http://localhost:7777/api/auth/login",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "http://localhost:7777",
+          "Sec-Fetch-Site": "same-origin",
+          "User-Agent": "Vitest-Agent",
+        },
+        body: JSON.stringify({
+          email: "user@example.com",
+          password: "correct-horse-battery",
+          appId: "lafyeri",
+          redirect: "/",
+        }),
+      },
+      disabledEnv,
+    );
+    expect(loginRes.status).toBe(403);
+
+    const registerRes = await app.request(
+      "http://localhost:7777/api/auth/register",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "http://localhost:7777",
+          "Sec-Fetch-Site": "same-origin",
+          "User-Agent": "Vitest-Agent",
+        },
+        body: JSON.stringify({
+          email: "new@example.com",
+          password: "ValidPassword123!",
+          confirmPassword: "ValidPassword123!",
+          appId: "lafyeri",
+          redirect: "/",
+        }),
+      },
+      disabledEnv,
+    );
+    expect(registerRes.status).toBe(403);
   });
 
   it("issues an HttpOnly two_factor_challenge cookie without exposing twoFactorToken in JSON on 2FA login", async (): Promise<void> => {
@@ -600,7 +774,6 @@ describe("auth flows and KV caching", () => {
     const encryptedSecret = await encryptTotpSecret("JBSWY3DPEHPK3PXP", "test-encryption-key");
     const user: UserRecord = {
       id: "user-2fa",
-      app: "sso",
       email: "mfa@example.com",
       email_verified: 1,
       phash,
@@ -630,7 +803,7 @@ describe("auth flows and KV caching", () => {
         body: JSON.stringify({
           email: "mfa@example.com",
           password: "correct-horse-battery",
-          appId: "sso",
+          appId: "lafyeri",
           redirect: "/",
         }),
       },
@@ -641,7 +814,7 @@ describe("auth flows and KV caching", () => {
     const payload = v.parse(LoginRequiresTwoFactorResponseSchema, await response.json());
     expect(payload.data).toEqual({
       status: "requires_2fa",
-      appId: "sso",
+      appId: "lafyeri",
       redirect: "/",
     });
 
@@ -654,7 +827,6 @@ describe("auth flows and KV caching", () => {
     const auditLogs: AuditEntry[] = [];
     const existingUser: UserRecord = {
       id: "existing-user",
-      app: "sso",
       email: "existing@example.com",
       email_verified: 1,
       phash: "existing-phash",
@@ -685,7 +857,6 @@ describe("auth flows and KV caching", () => {
           email: "existing@example.com",
           password: "ValidPassword123!",
           confirmPassword: "ValidPassword123!",
-          appId: "sso",
           redirect: "/",
         }),
       },
@@ -708,14 +879,14 @@ describe("auth flows and KV caching", () => {
     });
     const repo = new AppRepository(db, kv);
 
-    const firstLookup = await repo.findById("sso");
-    expect(firstLookup?.id).toBe("sso");
+    const firstLookup = await repo.findById("lafyeri");
+    expect(firstLookup?.id).toBe("lafyeri");
     expect(d1SelectCount).toBe(1);
     expect(store.has("derbent_apps_cache")).toBe(true);
 
     clearAppsCache();
-    const secondLookup = await repo.findById("sso");
-    expect(secondLookup?.id).toBe("sso");
+    const secondLookup = await repo.findById("lafyeri");
+    expect(secondLookup?.id).toBe("lafyeri");
     expect(d1SelectCount).toBe(1);
   });
 
@@ -739,7 +910,6 @@ describe("auth flows and KV caching", () => {
   it("returns incremented token_version atomically from UserRepository.updatePassword", async (): Promise<void> => {
     const user: UserRecord = {
       id: "user-2",
-      app: "sso",
       email: "reset@example.com",
       email_verified: 1,
       phash: "old-hash",

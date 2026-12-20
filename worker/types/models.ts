@@ -2,7 +2,6 @@ import type { JsonObject } from "@shared/types/json";
 
 export interface UserRecord {
   readonly id: string;
-  readonly app: string;
   readonly email: string;
   readonly email_verified: 0 | 1;
   readonly phash: string;
@@ -24,6 +23,7 @@ export interface AppRecord {
   readonly dev_url: string;
   readonly allow_signups: 0 | 1;
   readonly allow_logins: 0 | 1;
+  readonly show_on_dashboard: 0 | 1;
   readonly created_at: string;
   readonly updated_at: string;
 }
@@ -65,6 +65,8 @@ export interface DerbentConfig {
   readonly APP_NAME: string;
   readonly BASE_URL: string;
   readonly COOKIE_DOMAIN?: string;
+  readonly ALLOW_SIGNUPS: string;
+  readonly ALLOW_LOGINS: string;
   readonly RESEND_DOMAIN?: string;
   readonly RESEND_API_KEY?: string;
   readonly GITHUB_CLIENT_ID?: string;
@@ -78,13 +80,11 @@ export interface DerbentConfig {
 export interface LoginSuccessResult {
   readonly requires2FA: false;
   readonly sessionId: string;
-  readonly app: string;
 }
 
 export interface LoginRequires2FAResult {
   readonly requires2FA: true;
   readonly twoFactorToken: string;
-  readonly app: string;
 }
 
 export type LoginResult = LoginSuccessResult | LoginRequires2FAResult;
@@ -106,6 +106,7 @@ export type EmailQueueMessage =
       readonly type: "magic_link";
       readonly to: string;
       readonly token: string;
-      readonly appId: string;
+      readonly appId?: string;
+      readonly targetLabel?: string;
       readonly redirect: string;
     };

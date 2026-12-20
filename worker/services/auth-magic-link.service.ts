@@ -14,6 +14,7 @@ export class AuthMagicLinkService {
   private readonly emailService: EmailService;
   private readonly auditLogRepo: AuditLogRepository;
   private readonly sessionService: AuthSessionService;
+  private readonly globalAllowLogins: boolean;
 
   constructor(
     userRepo: UserRepository,
@@ -22,6 +23,7 @@ export class AuthMagicLinkService {
     emailService: EmailService,
     auditLogRepo: AuditLogRepository,
     sessionService: AuthSessionService,
+    globalAllowLogins = true,
   ) {
     this.userRepo = userRepo;
     this.tokenRepo = tokenRepo;
@@ -29,22 +31,32 @@ export class AuthMagicLinkService {
     this.emailService = emailService;
     this.auditLogRepo = auditLogRepo;
     this.sessionService = sessionService;
+    this.globalAllowLogins = globalAllowLogins;
   }
 
-  async requestMagicLink(email: string, appId: string, redirect: string, ip: string, userAgent: string): Promise<void> {
+  async requestMagicLink(
+    email: string,
+    appId: string | null,
+    redirect: string,
+    ip: string,
+    userAgent: string,
+  ): Promise<void> {
     const normalizedEmail = email.trim().toLowerCase();
-    const appRecord = await this.appRepo.findById(appId);
-    if (!appRecord || appRecord.allow_logins === 0) {
-      throw new AppError("Logins are currently disabled for this application.", 403);
+    if (!this.globalAllowLogins) {
+      throw new AppError("Logins are currently disabled.", 403);
     }
 
-    const user = await this.userRepo.findForLogin(normalizedEmail, appId);
-    let ssoAllowed = true;
-    if (user && user.app === "sso" && appId !== "sso") {
-      const ssoApp = await this.appRepo.findById("sso");
-      ssoAllowed = Boolean(ssoApp && ssoApp.allow_logins === 1);
+    let targetLabel: string | undefined;
+    if (appId) {
+      const appRecord = await this.appRepo.findById(appId);
+      if (!appRecord || appRecord.allow_logins === 0) {
+        throw new AppError("Logins are currently disabled for this application.", 403);
+      }
+      targetLabel = appRecord.name;
     }
-    const canSend = Boolean(user && user.is_locked === 0 && user.email_verified === 1 && ssoAllowed);
+
+    const user = await this.userRepo.findByEmail(normalizedEmail);
+    const canSend = Boolean(user && user.is_locked === 0 && user.email_verified === 1);
 
     await this.auditLogRepo.log({
       action: "magic_link_requested",
@@ -52,7 +64,7 @@ export class AuthMagicLinkService {
       userId: user?.id ?? null,
       ip,
       userAgent,
-      details: { appId, eligible: canSend },
+      details: appId ? { appId, eligible: canSend } : { eligible: canSend },
     });
 
     if (!user || !canSend) {
@@ -68,7 +80,7 @@ export class AuthMagicLinkService {
     await this.tokenRepo.saveMagicLinkToken(token, user.id, user.token_version);
 
     try {
-      await this.emailService.sendMagicLinkEmail(user.email, token, appId, redirect);
+      await this.emailService.sendMagicLinkEmail(user.email, token, redirect, appId ?? undefined, targetLabel);
     } catch (error: unknown) {
       await Promise.allSettled([
         this.tokenRepo.releaseMagicLinkCooldown(user.id),
@@ -78,10 +90,21 @@ export class AuthMagicLinkService {
     }
   }
 
-  async verifyMagicLink(token: string, requiredAppId: string, ip: string, userAgent: string): Promise<LoginResult> {
-    const appRecord = await this.appRepo.findById(requiredAppId);
-    if (!appRecord || appRecord.allow_logins === 0) {
-      throw new AppError("Logins are currently disabled for this application.", 403);
+  async verifyMagicLink(
+    token: string,
+    requiredAppId: string | null,
+    ip: string,
+    userAgent: string,
+  ): Promise<LoginResult> {
+    if (!this.globalAllowLogins) {
+      throw new AppError("Logins are currently disabled.", 403);
+    }
+
+    if (requiredAppId) {
+      const appRecord = await this.appRepo.findById(requiredAppId);
+      if (!appRecord || appRecord.allow_logins === 0) {
+        throw new AppError("Logins are currently disabled for this application.", 403);
+      }
     }
 
     const tokenData = await this.tokenRepo.consumeMagicLinkToken(token);
@@ -115,28 +138,9 @@ export class AuthMagicLinkService {
         email: user.email,
         ip,
         userAgent,
-        details: { appId: requiredAppId, method: "magic_link" },
+        details: requiredAppId ? { appId: requiredAppId, method: "magic_link" } : { method: "magic_link" },
       });
       throw new AppError("This account has been locked. Please contact support.", 403);
-    }
-
-    if (user.app !== requiredAppId && user.app !== "sso") {
-      await this.auditLogRepo.log({
-        action: "magic_link_forbidden",
-        userId: user.id,
-        email: user.email,
-        ip,
-        userAgent,
-        details: { requiredAppId, userApp: user.app },
-      });
-      throw new AppError("Forbidden: You do not have access to this app.", 403);
-    }
-
-    if (user.app === "sso" && requiredAppId !== "sso") {
-      const ssoApp = await this.appRepo.findById("sso");
-      if (!ssoApp || ssoApp.allow_logins === 0) {
-        throw new AppError("Single sign-on is currently disabled.", 403);
-      }
     }
 
     if (user.email_verified === 0) {

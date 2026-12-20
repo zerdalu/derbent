@@ -1,6 +1,6 @@
 import { AuthAlert, AuthShell } from "@/components/auth-shell";
 import { apiPost } from "@/utils/api-client";
-import { buildAuthQuery, navigate, scrubSearchParam, useRouterLocation } from "@/utils/router";
+import { buildAuthPath, navigate, scrubSearchParam, useRouterLocation } from "@/utils/router";
 import { MagicWandIcon, SignInIcon } from "@phosphor-icons/react";
 import { LoginResultDataSchema, MagicLinkRequestInputSchema, SuccessMessageDataSchema } from "@shared/schemas/auth";
 import { Button, ButtonVariants, Field, FieldLabel, Input } from "@ui/index";
@@ -10,9 +10,9 @@ import * as v from "valibot";
 export function MagicLinkPage(): ReactElement {
   const location = useRouterLocation();
   const params = new URLSearchParams(location.search);
-  const appId = params.get("app_id")?.trim() || "sso";
+  const appId = params.get("app_id")?.trim() || null;
   const redirect = params.get("redirect") || "/";
-  const qs = buildAuthQuery(appId, redirect);
+  const loginPath = buildAuthPath("/login", appId, redirect);
 
   const [email, setEmail] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -24,12 +24,16 @@ export function MagicLinkPage(): ReactElement {
       return;
     }
     event.preventDefault();
-    navigate(`/login?${qs}`);
+    navigate(loginPath);
   };
 
   const submitRequest = async (): Promise<void> => {
     setError(null);
-    const parsed = v.safeParse(MagicLinkRequestInputSchema, { email, appId, redirect });
+    const parsed = v.safeParse(MagicLinkRequestInputSchema, {
+      email,
+      appId: appId ?? undefined,
+      redirect,
+    });
     if (!parsed.success) {
       setError(parsed.issues[0]?.message ?? "Please enter a valid email address.");
       return;
@@ -61,7 +65,7 @@ export function MagicLinkPage(): ReactElement {
           variant={ButtonVariants.Secondary}
           className="w-full"
           onClick={() => {
-            navigate(`/login?${qs}`);
+            navigate(loginPath);
           }}
         >
           Return to sign in
@@ -101,7 +105,7 @@ export function MagicLinkPage(): ReactElement {
 
       <p className="text-center font-sans text-sm text-text-secondary">
         <a
-          href={`/login?${qs}`}
+          href={loginPath}
           onClick={handleBackClick}
           className="inline-flex min-h-hit items-center rounded-control px-1 font-ui text-text-primary focus-ring hover:underline"
         >
@@ -115,9 +119,9 @@ export function MagicLinkPage(): ReactElement {
 export function VerifyMagicLinkPage(): ReactElement {
   const location = useRouterLocation();
   const params = new URLSearchParams(location.search);
-  const appId = params.get("app_id")?.trim() || "sso";
+  const appId = params.get("app_id")?.trim() || null;
   const redirect = params.get("redirect") || "/";
-  const qs = buildAuthQuery(appId, redirect);
+  const loginPath = buildAuthPath("/login", appId, redirect);
 
   const [capturedToken] = useState<string>(() => params.get("token")?.trim() || "");
   const [error, setError] = useState<string | null>(null);
@@ -137,7 +141,7 @@ export function VerifyMagicLinkPage(): ReactElement {
     setIsSubmitting(true);
     const result = await apiPost(
       "/api/auth/magic-link/verify",
-      { token: capturedToken, appId, redirect },
+      { token: capturedToken, appId: appId ?? undefined, redirect },
       LoginResultDataSchema,
     );
     setIsSubmitting(false);
@@ -152,10 +156,10 @@ export function VerifyMagicLinkPage(): ReactElement {
         navigate(result.data.redirect, { replace: true });
         return;
       case "requires_2fa":
-        navigate(`/2fa/verify?${buildAuthQuery(result.data.appId, result.data.redirect)}`, { replace: true });
+        navigate(buildAuthPath("/2fa/verify", result.data.appId, result.data.redirect), { replace: true });
         return;
       case "verification_required":
-        navigate(`/verify-pending?${buildAuthQuery(result.data.appId, result.data.redirect)}`, {
+        navigate(buildAuthPath("/verify-pending", result.data.appId, result.data.redirect), {
           replace: true,
         });
         return;
@@ -193,7 +197,7 @@ export function VerifyMagicLinkPage(): ReactElement {
         variant={ButtonVariants.Secondary}
         className="w-full"
         onClick={() => {
-          navigate(`/login?${qs}`);
+          navigate(loginPath);
         }}
       >
         Return to sign in

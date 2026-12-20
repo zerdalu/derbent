@@ -165,6 +165,7 @@ export class AdminHandler {
           dev_url: result.output.dev_url,
           allow_signups: result.output.allow_signups,
           allow_logins: result.output.allow_logins,
+          show_on_dashboard: result.output.show_on_dashboard,
         },
         getAdminActorInfo(c),
       );

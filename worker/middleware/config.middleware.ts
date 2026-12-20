@@ -17,6 +17,17 @@ export function clearDynamicConfigCache(): void {
   isolateConfigCache = null;
 }
 
+export function isConfigFlagEnabled(raw: string | undefined, fallback = true): boolean {
+  const normalized = raw?.trim().toLowerCase();
+  if (normalized === "false") {
+    return false;
+  }
+  if (normalized === "true") {
+    return true;
+  }
+  return fallback;
+}
+
 function mergeConfig(base: DerbentConfig, dynamic: Record<string, string>): DerbentConfig {
   return {
     // APP_ENV is deploy-time only and must never be downgraded via dynamic config
@@ -25,6 +36,8 @@ function mergeConfig(base: DerbentConfig, dynamic: Record<string, string>): Derb
     APP_NAME: dynamic.APP_NAME?.trim() || base.APP_NAME,
     BASE_URL: dynamic.BASE_URL?.trim() || base.BASE_URL,
     COOKIE_DOMAIN: dynamic.COOKIE_DOMAIN?.trim() || base.COOKIE_DOMAIN,
+    ALLOW_SIGNUPS: dynamic.ALLOW_SIGNUPS?.trim() || base.ALLOW_SIGNUPS,
+    ALLOW_LOGINS: dynamic.ALLOW_LOGINS?.trim() || base.ALLOW_LOGINS,
     RESEND_DOMAIN: dynamic.RESEND_DOMAIN?.trim() || base.RESEND_DOMAIN,
     RESEND_API_KEY: dynamic.RESEND_API_KEY?.trim() || base.RESEND_API_KEY,
     GITHUB_CLIENT_ID: dynamic.GITHUB_CLIENT_ID?.trim() || base.GITHUB_CLIENT_ID,
@@ -43,6 +56,8 @@ export async function resolveEffectiveConfig(env: CloudflareBindings): Promise<D
     APP_NAME: env.APP_NAME || "Derbent",
     BASE_URL: env.BASE_URL,
     COOKIE_DOMAIN: env.COOKIE_DOMAIN,
+    ALLOW_SIGNUPS: env.ALLOW_SIGNUPS || "true",
+    ALLOW_LOGINS: env.ALLOW_LOGINS || "true",
     RESEND_DOMAIN: env.RESEND_DOMAIN,
     RESEND_API_KEY: env.RESEND_API_KEY,
     GITHUB_CLIENT_ID: env.GITHUB_CLIENT_ID,

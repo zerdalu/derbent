@@ -16,6 +16,8 @@ const ORDERED_SETTING_KEYS: readonly SettingKey[] = [
   SettingKeys.AppName,
   SettingKeys.BaseUrl,
   SettingKeys.CookieDomain,
+  SettingKeys.AllowSignups,
+  SettingKeys.AllowLogins,
   SettingKeys.ResendDomain,
   SettingKeys.ResendApiKey,
   SettingKeys.GithubClientId,
@@ -38,6 +40,10 @@ function readConfigSetting(config: DerbentConfig, key: SettingKey): string | und
       return config.BASE_URL;
     case SettingKeys.CookieDomain:
       return config.COOKIE_DOMAIN;
+    case SettingKeys.AllowSignups:
+      return config.ALLOW_SIGNUPS;
+    case SettingKeys.AllowLogins:
+      return config.ALLOW_LOGINS;
     case SettingKeys.ResendDomain:
       return config.RESEND_DOMAIN;
     case SettingKeys.ResendApiKey:
@@ -73,6 +79,10 @@ function readUpdateSetting(updates: AdminUpdateSettingsInput, key: SettingKey): 
       return updates.BASE_URL;
     case SettingKeys.CookieDomain:
       return updates.COOKIE_DOMAIN;
+    case SettingKeys.AllowSignups:
+      return updates.ALLOW_SIGNUPS;
+    case SettingKeys.AllowLogins:
+      return updates.ALLOW_LOGINS;
     case SettingKeys.ResendDomain:
       return updates.RESEND_DOMAIN;
     case SettingKeys.ResendApiKey:

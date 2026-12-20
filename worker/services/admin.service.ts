@@ -43,14 +43,7 @@ export class AdminService {
     this.auditLogRepo = auditLogRepo;
     this.appRepo = appRepo;
     this.settingsService = new AdminSettingsService(settingsRepo, auditLogRepo);
-    this.userService = new AdminUserService(
-      userRepo,
-      auditLogRepo,
-      userTokenVersionRepo,
-      appRepo,
-      tokenRepo,
-      hashIterations,
-    );
+    this.userService = new AdminUserService(userRepo, auditLogRepo, userTokenVersionRepo, tokenRepo, hashIterations);
   }
 
   getSettings(effectiveConfig: DerbentConfig, useDynamicConfig = true): Promise<AdminSettingsMap> {
@@ -220,6 +213,7 @@ export class AdminService {
       dev_url: data.dev_url,
       allow_signups: data.allow_signups,
       allow_logins: data.allow_logins,
+      show_on_dashboard: data.show_on_dashboard,
     });
     if (!updatedApp) {
       throw new AppError("Failed to update app record", 500);
@@ -239,18 +233,6 @@ export class AdminService {
     const app = await this.appRepo.findById(appId);
     if (!app) {
       throw new AppError("App not found", 404);
-    }
-
-    if (appId === "sso") {
-      throw new AppError("The core SSO app cannot be deleted.", 403);
-    }
-
-    const userCount = await this.userRepo.countByApp(appId);
-    if (userCount > 0) {
-      throw new AppError(
-        `Cannot delete app. There are ${userCount} users associated with it. Please disable logins instead.`,
-        400,
-      );
     }
 
     await this.appRepo.delete(appId);

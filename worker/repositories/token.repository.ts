@@ -11,7 +11,7 @@ export type VersionedUserToken = v.InferOutput<typeof VersionedUserTokenSchema>;
 
 const TwoFactorLoginPayloadSchema = v.object({
   userId: v.string(),
-  appId: v.string(),
+  appId: v.optional(v.nullable(v.string()), null),
   ip: v.string(),
   userAgent: v.string(),
   tokenVersion: v.number(),

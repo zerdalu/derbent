@@ -2,15 +2,14 @@ import {
   ChangePasswordInputSchema,
   ForgotPasswordInputSchema,
   ResetPasswordInputSchema,
-  type ResetPasswordResultData,
   type SuccessMessageData,
 } from "@shared/schemas/auth";
 import type { ApiResponse } from "@shared/types/api-response";
 import { getActiveSession, validationError } from "@worker/handlers/http.utils";
 import { AppError } from "@worker/types/errors";
 import type { HonoEnv } from "@worker/types/hono-env";
-import { buildCookieOptions } from "@worker/utils/cookie";
-import { getClientInfo, handleApiError, readJsonBody, resolveTargetApp } from "@worker/utils/runtime";
+import { buildCookieOptions, SESSION_COOKIE_NAME } from "@worker/utils/cookie";
+import { getClientInfo, handleApiError, readJsonBody } from "@worker/utils/runtime";
 import type { Context } from "hono";
 import { deleteCookie } from "hono/cookie";
 import * as v from "valibot";
@@ -24,17 +23,10 @@ export class AuthPasswordHandler {
         return validationError(c, result.issues[0]?.message ?? "Please enter a valid email address.");
       }
 
-      const resolved = await resolveTargetApp(
-        c.get("appRepo"),
-        result.output.appId,
-        "/",
-        c.get("config").APP_ENV,
-        true,
-      );
       const { ip, userAgent } = getClientInfo(c);
 
       try {
-        await c.get("authService").requestPasswordReset(result.output.email, resolved.appId, ip, userAgent);
+        await c.get("authService").requestPasswordReset(result.output.email, ip, userAgent);
       } catch (error: unknown) {
         if (error instanceof Error) {
           c.get("logger").warn(`Password reset request error: ${error.message}`);
@@ -62,13 +54,11 @@ export class AuthPasswordHandler {
       }
 
       const { ip, userAgent } = getClientInfo(c);
-      const appId = await c
-        .get("authService")
-        .resetPassword(result.output.token, result.output.password, ip, userAgent);
+      await c.get("authService").resetPassword(result.output.token, result.output.password, ip, userAgent);
 
-      const response: ApiResponse<ResetPasswordResultData> = {
+      const response: ApiResponse<SuccessMessageData> = {
         success: true,
-        data: { appId },
+        data: { message: "Password reset successful. You can now sign in." },
       };
       return c.json(response, 200);
     } catch (error: unknown) {
@@ -78,7 +68,7 @@ export class AuthPasswordHandler {
 
   static async changePassword(c: Context<HonoEnv>): Promise<Response> {
     try {
-      const active = await getActiveSession(c, c.req.query("app_id"));
+      const active = await getActiveSession(c);
       if (!active) {
         throw new AppError("Authentication required.", 401);
       }
@@ -107,11 +97,7 @@ export class AuthPasswordHandler {
         }
       }
 
-      const cookieOptions = buildCookieOptions(c.get("config"));
-      deleteCookie(c, `session_${active.appId}`, cookieOptions);
-      if (active.session.appId === "sso") {
-        deleteCookie(c, "session_sso", cookieOptions);
-      }
+      deleteCookie(c, SESSION_COOKIE_NAME, buildCookieOptions(c.get("config")));
 
       const response: ApiResponse<SuccessMessageData> = {
         success: true,

@@ -1,12 +1,11 @@
 CREATE TABLE users (
-    id TEXT PRIMARY KEY,                    -- UUIDv7 or NanoID
-    app TEXT NOT NULL,                      -- 'sso', 'geveze', 'hodan', etc.
-    email TEXT NOT NULL,                    --
+    id TEXT PRIMARY KEY,                    -- UUIDv7
+    email TEXT NOT NULL UNIQUE,
     email_verified BOOLEAN DEFAULT 0,       -- 0 = False, 1 = True
     phash TEXT NOT NULL,                    -- Password Hash - PBKDF2 (Web Crypto API)
     token_version INTEGER DEFAULT 1,        -- For tracking session validity
-    metadata TEXT DEFAULT '{}',             -- App-specific JSON data
-    two_factor_secret TEXT,                 -- Base32 encoded TOTP Secret
+    metadata TEXT DEFAULT '{}',             -- JSON user metadata
+    two_factor_secret TEXT,                 -- Encrypted Base32 TOTP Secret
     two_factor_enabled BOOLEAN DEFAULT 0,   -- 0 = False, 1 = True
     is_locked BOOLEAN DEFAULT 0,            -- 0 = False, 1 = True
 
@@ -14,14 +13,7 @@ CREATE TABLE users (
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
--- Allows same email for different apps, but only once per app.
-CREATE UNIQUE INDEX idx_users_email_app ON users(email, app);
-
--- Fast lookup for emails across all apps
-CREATE INDEX idx_users_email ON users(email);
-
--- Fast lookup by application and creation timestamp
-CREATE INDEX idx_users_app ON users(app);
+-- Fast lookup by creation timestamp
 CREATE INDEX idx_users_created_at ON users(created_at);
 
 -----------------------------------------------
@@ -41,33 +33,22 @@ CREATE INDEX idx_audit_logs_user_id ON audit_logs(user_id);
 CREATE INDEX idx_audit_logs_email ON audit_logs(email);
 CREATE INDEX idx_audit_logs_created_at ON audit_logs(created_at);
 CREATE INDEX idx_audit_logs_action_created_at ON audit_logs(action, created_at);
+CREATE INDEX idx_audit_logs_created_at_action ON audit_logs(created_at, action);
 
 -----------------------------------------------
 
 CREATE TABLE apps (
-    id TEXT PRIMARY KEY,          -- e.g., 'sso', 'hodan', 'namedar'
+    id TEXT PRIMARY KEY,                  -- e.g., 'hodan', 'lafyeri'
     name TEXT NOT NULL,
     description TEXT,
-    icon TEXT,                    -- Raw SVG string
+    icon TEXT,                            -- Raw SVG string
     prod_url TEXT NOT NULL,
     dev_url TEXT NOT NULL,
-    allow_signups BOOLEAN DEFAULT 1, -- 0 = False, 1 = True
-    allow_logins BOOLEAN DEFAULT 1,  -- 0 = False, 1 = True
+    allow_signups BOOLEAN DEFAULT 1,      -- 0 = False, 1 = True
+    allow_logins BOOLEAN DEFAULT 1,       -- 0 = False, 1 = True
+    show_on_dashboard BOOLEAN DEFAULT 1,  -- 0 = Hidden from /, 1 = Shown on /
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-);
-
--- Insert the foundational SSO app
-INSERT INTO apps (id, name, description, icon, prod_url, dev_url, allow_signups, allow_logins)
-VALUES (
-    'sso',
-    'Single sign-on',
-    'Your one account for all our apps.',
-    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>',
-    'https://derbent.zerdalu.com',
-    'http://localhost:7777',
-    1,
-    1
 );
 
 -----------------------------------------------

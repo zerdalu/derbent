@@ -38,6 +38,8 @@ export default defineConfig(({ mode }) => {
         APP_NAME: bindings.text("Derbent"),
         BASE_URL: bindings.text(isDev ? "http://localhost:7777" : "https://derbent.zerdalu.com"),
         USE_DYNAMIC_CONFIG: bindings.text("true"),
+        ALLOW_SIGNUPS: bindings.text("true"),
+        ALLOW_LOGINS: bindings.text("true"),
         PBKDF2_ITERATIONS: bindings.text("100000"),
         AUDIT_LOG_RETENTION_DAYS: bindings.text("30"),
         COOKIE_DOMAIN: bindings.text(isDev ? "localhost" : ".zerdalu.com"),

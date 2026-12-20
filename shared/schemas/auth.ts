@@ -23,10 +23,12 @@ export const TotpCodeSchema = v.pipe(
 
 export const AppIdFieldSchema = v.optional(
   v.pipe(
-    v.string(),
-    v.transform((value) => value.trim()),
+    v.nullable(v.string()),
+    v.transform((value) => {
+      const trimmed = value?.trim() ?? "";
+      return trimmed.length > 0 ? trimmed : undefined;
+    }),
   ),
-  "sso",
 );
 
 export const RedirectFieldSchema = v.optional(v.string(), "/");
@@ -53,7 +55,6 @@ export type RegisterInput = v.InferOutput<typeof RegisterInputSchema>;
 
 export const ForgotPasswordInputSchema = v.object({
   email: EmailSchema,
-  appId: AppIdFieldSchema,
 });
 export type ForgotPasswordInput = v.InferOutput<typeof ForgotPasswordInputSchema>;
 
@@ -121,7 +122,6 @@ export type AppActionInput = v.InferOutput<typeof AppActionInputSchema>;
 export const SessionSchema = v.object({
   userId: v.string(),
   email: v.string(),
-  appId: v.string(),
   createdAt: v.number(),
   ip: v.string(),
   userAgent: v.string(),
@@ -147,29 +147,23 @@ export type AppViewConfig = v.InferOutput<typeof AppViewConfigSchema>;
 export const PublicSessionSummarySchema = v.object({
   userId: v.string(),
   email: v.string(),
-  appId: v.string(),
   createdAt: v.number(),
   hasPassword: v.optional(v.boolean(), true),
 });
 export type PublicSessionSummary = v.InferOutput<typeof PublicSessionSummarySchema>;
 
-export const DashboardAppStatusSchema = v.object({
-  config: AppViewConfigSchema,
-  session: v.nullable(PublicSessionSummarySchema),
-  isSsoFallback: v.boolean(),
-});
-export type DashboardAppStatus = v.InferOutput<typeof DashboardAppStatusSchema>;
-
 export const DashboardDataSchema = v.object({
   appName: v.string(),
-  apps: v.array(DashboardAppStatusSchema),
-  hasAnySession: v.boolean(),
+  allowLogins: v.boolean(),
+  allowSignups: v.boolean(),
+  session: v.nullable(PublicSessionSummarySchema),
+  apps: v.array(AppViewConfigSchema),
 });
 export type DashboardData = v.InferOutput<typeof DashboardDataSchema>;
 
 export const AuthContextDataSchema = v.object({
   appName: v.string(),
-  appId: v.string(),
+  appId: v.nullable(v.string()),
   targetAppName: v.string(),
   redirect: v.string(),
   allowSignups: v.boolean(),
@@ -184,17 +178,16 @@ export type AuthContextData = v.InferOutput<typeof AuthContextDataSchema>;
 export const LoginResultDataSchema = v.variant("status", [
   v.object({
     status: v.literal("authenticated"),
-    appId: v.string(),
     redirect: v.string(),
   }),
   v.object({
     status: v.literal("requires_2fa"),
-    appId: v.string(),
+    appId: v.nullable(v.string()),
     redirect: v.string(),
   }),
   v.object({
     status: v.literal("verification_required"),
-    appId: v.string(),
+    appId: v.nullable(v.string()),
     redirect: v.string(),
   }),
 ]);
@@ -209,11 +202,6 @@ export const SuccessMessageDataSchema = v.object({
   message: v.string(),
 });
 export type SuccessMessageData = v.InferOutput<typeof SuccessMessageDataSchema>;
-
-export const ResetPasswordResultDataSchema = v.object({
-  appId: v.string(),
-});
-export type ResetPasswordResultData = v.InferOutput<typeof ResetPasswordResultDataSchema>;
 
 export const TwoFactorSetupStateDataSchema = v.variant("enabled", [
   v.object({

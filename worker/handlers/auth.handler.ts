@@ -2,23 +2,23 @@ import {
   LoginInputSchema,
   RegisterInputSchema,
   VerifyEmailInputSchema,
+  type AppViewConfig,
   type AuthContextData,
-  type DashboardAppStatus,
   type DashboardData,
   type LoginResultData,
   type PublicSessionSummary,
   type RedirectResultData,
-  type Session,
   type SuccessMessageData,
 } from "@shared/schemas/auth";
 import type { ApiResponse } from "@shared/types/api-response";
 import { TWO_FACTOR_CHALLENGE_COOKIE } from "@worker/handlers/auth-two-factor.handler";
-import { validationError } from "@worker/handlers/http.utils";
+import { getActiveSession, validationError } from "@worker/handlers/http.utils";
+import { isConfigFlagEnabled } from "@worker/middleware/config.middleware";
 import { AppError } from "@worker/types/errors";
 import type { HonoEnv } from "@worker/types/hono-env";
-import { buildCookieOptions, buildHostCookieOptions, parseCookieHeaderAll } from "@worker/utils/cookie";
+import { buildCookieOptions, buildHostCookieOptions, SESSION_COOKIE_NAME } from "@worker/utils/cookie";
 import {
-  clearConflictingSessions,
+  clearCurrentSessions,
   getClientInfo,
   handleApiError,
   readJsonBody,
@@ -34,108 +34,45 @@ export class AuthHandler {
       const authService = c.get("authService");
       const appRepo = c.get("appRepo");
       const config = c.get("config");
-      const logger = c.get("logger");
-      const { ip, userAgent } = getClientInfo(c);
-      const cookieHeader = c.req.header("Cookie") ?? "";
+
+      const allowLogins = isConfigFlagEnabled(config.ALLOW_LOGINS, true);
+      const allowSignups = isConfigFlagEnabled(config.ALLOW_SIGNUPS, true);
+
+      const active = await getActiveSession(c);
+      let sessionSummary: PublicSessionSummary | null = null;
+
+      if (active) {
+        const user = await authService.getUser(active.session.userId);
+        const hasPassword = user ? !user.phash.startsWith("OAUTH:") : true;
+        sessionSummary = {
+          userId: active.session.userId,
+          email: active.session.email,
+          createdAt: active.session.createdAt,
+          hasPassword,
+        };
+      }
 
       const allApps = await appRepo.findAll();
-      const apps: DashboardAppStatus[] = [];
-      const userHasPasswordCache = new Map<string, boolean>();
-      let hasAnySession = false;
-
-      const resolveHasPassword = async (userId: string): Promise<boolean> => {
-        const cached = userHasPasswordCache.get(userId);
-        if (cached !== undefined) {
-          return cached;
-        }
-        const user = await authService.getUser(userId);
-        const hasPassword = user ? !user.phash.startsWith("OAUTH:") : true;
-        userHasPasswordCache.set(userId, hasPassword);
-        return hasPassword;
-      };
-
-      // Verify session_sso candidates at most once and reuse across apps that allow logins
-      const ssoAppRecord = allApps.find((entry) => entry.id === "sso");
-      const ssoSessionIds = parseCookieHeaderAll(cookieHeader, "session_sso");
-      let verifiedSsoSession: Session | null = null;
-
-      if (ssoAppRecord && ssoAppRecord.allow_logins === 1) {
-        for (const ssoSessionId of ssoSessionIds) {
-          try {
-            verifiedSsoSession = await authService.verifySession(ssoSessionId, "sso", ip, userAgent);
-            break;
-          } catch (error: unknown) {
-            if (error instanceof Error) {
-              logger.debug(`SSO session verification failed: ${error.message}`);
-            }
-          }
-        }
-      }
-
-      for (const appRecord of allApps) {
-        const appId = appRecord.id;
-        let verifiedSession: Session | null = null;
-        let isSsoFallback = false;
-
-        if (appId === "sso") {
-          verifiedSession = verifiedSsoSession;
-        } else {
-          const directSessionIds = parseCookieHeaderAll(cookieHeader, `session_${appId}`);
-          if (appRecord.allow_logins === 1) {
-            for (const directSessionId of directSessionIds) {
-              try {
-                verifiedSession = await authService.verifySession(directSessionId, appId, ip, userAgent);
-                break;
-              } catch (error: unknown) {
-                if (error instanceof Error) {
-                  logger.debug(`Direct session verification failed for ${appId}: ${error.message}`);
-                }
-              }
-            }
-          }
-
-          if (!verifiedSession && verifiedSsoSession && appRecord.allow_logins === 1) {
-            verifiedSession = verifiedSsoSession;
-            isSsoFallback = true;
-          }
-        }
-
-        let summary: PublicSessionSummary | null = null;
-        if (verifiedSession) {
-          hasAnySession = true;
-          const hasPassword = await resolveHasPassword(verifiedSession.userId);
-          summary = {
-            userId: verifiedSession.userId,
-            email: verifiedSession.email,
-            appId: verifiedSession.appId,
-            createdAt: verifiedSession.createdAt,
-            hasPassword,
-          };
-        }
-
-        const appUrl = config.APP_ENV === "development" ? appRecord.dev_url : appRecord.prod_url;
-
-        apps.push({
-          config: {
-            id: appRecord.id,
-            name: appRecord.name,
-            description: appRecord.description || "",
-            icon: appRecord.icon || null,
-            url: appUrl,
-            allowSignups: appRecord.allow_signups === 1,
-            allowLogins: appRecord.allow_logins === 1,
-          },
-          session: summary,
-          isSsoFallback,
-        });
-      }
+      const apps: AppViewConfig[] = allApps
+        .filter((appRecord) => appRecord.show_on_dashboard === 1)
+        .map((appRecord) => ({
+          id: appRecord.id,
+          name: appRecord.name,
+          description: appRecord.description || "",
+          icon: appRecord.icon || null,
+          url: config.APP_ENV === "development" ? appRecord.dev_url : appRecord.prod_url,
+          allowSignups: appRecord.allow_signups === 1,
+          allowLogins: allowLogins && appRecord.allow_logins === 1,
+        }));
 
       const response: ApiResponse<DashboardData> = {
         success: true,
         data: {
           appName: config.APP_NAME,
+          allowLogins,
+          allowSignups,
+          session: sessionSummary,
           apps,
-          hasAnySession,
         },
       };
       return c.json(response, 200);
@@ -147,12 +84,7 @@ export class AuthHandler {
   static async getAuthContext(c: Context<HonoEnv>): Promise<Response> {
     try {
       const config = c.get("config");
-      const resolved = await resolveTargetApp(
-        c.get("appRepo"),
-        c.req.query("app_id"),
-        c.req.query("redirect"),
-        config.APP_ENV,
-      );
+      const resolved = await resolveTargetApp(c.get("appRepo"), config, c.req.query("app_id"), c.req.query("redirect"));
 
       const response: ApiResponse<AuthContextData> = {
         success: true,
@@ -161,8 +93,8 @@ export class AuthHandler {
           appId: resolved.appId,
           targetAppName: resolved.appName,
           redirect: resolved.redirect,
-          allowSignups: resolved.app.allow_signups === 1,
-          allowLogins: resolved.app.allow_logins === 1,
+          allowSignups: resolved.allowSignups,
+          allowLogins: resolved.allowLogins,
           providers: {
             github: Boolean(config.GITHUB_CLIENT_ID && config.GITHUB_CLIENT_SECRET),
             google: Boolean(config.GOOGLE_CLIENT_ID && config.GOOGLE_CLIENT_SECRET),
@@ -186,9 +118,9 @@ export class AuthHandler {
       const config = c.get("config");
       const resolved = await resolveTargetApp(
         c.get("appRepo"),
+        config,
         result.output.appId,
         result.output.redirect,
-        config.APP_ENV,
         true,
       );
       const authService = c.get("authService");
@@ -216,15 +148,14 @@ export class AuthHandler {
           return c.json(response, 200);
         }
 
-        await clearConflictingSessions(c, loginResult.app);
+        await clearCurrentSessions(c);
         const cookieOpts = buildCookieOptions(config, 86400);
-        setCookie(c, `session_${loginResult.app}`, loginResult.sessionId, cookieOpts);
+        setCookie(c, SESSION_COOKIE_NAME, loginResult.sessionId, cookieOpts);
 
         const response: ApiResponse<LoginResultData> = {
           success: true,
           data: {
             status: "authenticated",
-            appId: loginResult.app,
             redirect: resolved.redirect,
           },
         };
@@ -265,9 +196,9 @@ export class AuthHandler {
 
       const resolved = await resolveTargetApp(
         c.get("appRepo"),
+        c.get("config"),
         result.output.appId,
         result.output.redirect,
-        c.get("config").APP_ENV,
         true,
       );
       const { ip, userAgent } = getClientInfo(c);

@@ -9,9 +9,9 @@ import type { ApiResponse } from "@shared/types/api-response";
 import { getActiveSession, validationError } from "@worker/handlers/http.utils";
 import { AppError } from "@worker/types/errors";
 import type { HonoEnv } from "@worker/types/hono-env";
-import { buildCookieOptions, buildHostCookieOptions } from "@worker/utils/cookie";
+import { buildCookieOptions, buildHostCookieOptions, SESSION_COOKIE_NAME } from "@worker/utils/cookie";
 import {
-  clearConflictingSessions,
+  clearCurrentSessions,
   getClientInfo,
   handleApiError,
   readJsonBody,
@@ -27,7 +27,7 @@ export const TWO_FACTOR_CHALLENGE_COOKIE = "two_factor_challenge";
 export class AuthTwoFactorHandler {
   static async getTwoFactorSetup(c: Context<HonoEnv>): Promise<Response> {
     try {
-      const active = await getActiveSession(c, c.req.query("app_id"));
+      const active = await getActiveSession(c);
       if (!active) {
         throw new AppError("Authentication required.", 401);
       }
@@ -72,7 +72,7 @@ export class AuthTwoFactorHandler {
 
   static async enableTwoFactor(c: Context<HonoEnv>): Promise<Response> {
     try {
-      const active = await getActiveSession(c, c.req.query("app_id"));
+      const active = await getActiveSession(c);
       if (!active) {
         throw new AppError("Authentication required.", 401);
       }
@@ -100,7 +100,7 @@ export class AuthTwoFactorHandler {
 
   static async disableTwoFactor(c: Context<HonoEnv>): Promise<Response> {
     try {
-      const active = await getActiveSession(c, c.req.query("app_id"));
+      const active = await getActiveSession(c);
       if (!active) {
         throw new AppError("Authentication required.", 401);
       }
@@ -142,9 +142,9 @@ export class AuthTwoFactorHandler {
 
       const resolved = await resolveTargetApp(
         c.get("appRepo"),
+        config,
         result.output.appId,
         result.output.redirect,
-        config.APP_ENV,
         true,
       );
       const { ip, userAgent } = getClientInfo(c);
@@ -155,9 +155,9 @@ export class AuthTwoFactorHandler {
 
       deleteCookie(c, TWO_FACTOR_CHALLENGE_COOKIE, buildHostCookieOptions(config));
 
-      await clearConflictingSessions(c, loginResult.app);
+      await clearCurrentSessions(c);
       const cookieOpts = buildCookieOptions(config, 86400);
-      setCookie(c, `session_${loginResult.app}`, loginResult.sessionId, cookieOpts);
+      setCookie(c, SESSION_COOKIE_NAME, loginResult.sessionId, cookieOpts);
 
       const response: ApiResponse<RedirectResultData> = {
         success: true,

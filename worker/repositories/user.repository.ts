@@ -26,120 +26,47 @@ export class UserRepository {
     return await this.db.prepare("SELECT * FROM users WHERE id = ?").bind(id).first<UserRecord>();
   }
 
-  async findByEmailAndApp(email: string, app: string): Promise<UserRecord | null> {
+  async findByEmail(email: string): Promise<UserRecord | null> {
     return await this.db
-      .prepare("SELECT * FROM users WHERE email = ? AND app = ?")
-      .bind(this.normalizeEmail(email), app)
-      .first<UserRecord>();
-  }
-
-  async findAllByEmail(email: string): Promise<readonly UserRecord[]> {
-    const { results } = await this.db
       .prepare("SELECT * FROM users WHERE email = ?")
       .bind(this.normalizeEmail(email))
-      .all<UserRecord>();
-    return results || [];
-  }
-
-  async findForLogin(email: string, app: string): Promise<UserRecord | null> {
-    return await this.db
-      .prepare(
-        `SELECT * FROM users
-         WHERE email = ? AND (app = ? OR app = 'sso')
-         ORDER BY email_verified DESC, app = 'sso' DESC
-         LIMIT 1`,
-      )
-      .bind(this.normalizeEmail(email), app)
       .first<UserRecord>();
-  }
-
-  async hasAnyAppAccount(email: string): Promise<boolean> {
-    const result = await this.db
-      .prepare("SELECT id FROM users WHERE email = ? AND app != 'sso'")
-      .bind(this.normalizeEmail(email))
-      .first();
-    return result !== null;
-  }
-
-  async hasAnyVerifiedAppAccount(email: string): Promise<boolean> {
-    const result = await this.db
-      .prepare("SELECT id FROM users WHERE email = ? AND app != 'sso' AND email_verified = 1")
-      .bind(this.normalizeEmail(email))
-      .first();
-    return result !== null;
-  }
-
-  async deleteUnverifiedByEmail(email: string, excludeUserId?: string): Promise<void> {
-    const normalized = this.normalizeEmail(email);
-    if (excludeUserId) {
-      await this.db
-        .prepare("DELETE FROM users WHERE email = ? AND email_verified = 0 AND id != ?")
-        .bind(normalized, excludeUserId)
-        .run();
-      return;
-    }
-
-    await this.db.prepare("DELETE FROM users WHERE email = ? AND email_verified = 0").bind(normalized).run();
-  }
-
-  async deleteUnverifiedSsoByEmail(email: string): Promise<void> {
-    await this.db
-      .prepare("DELETE FROM users WHERE email = ? AND app = 'sso' AND email_verified = 0")
-      .bind(this.normalizeEmail(email))
-      .run();
   }
 
   /**
-   * Atomically marks an account email as verified (optionally updating phash + token_version)
-   * and deletes conflicting unverified rows in a single D1 batch transaction.
+   * Marks an account email as verified, optionally applying a new password hash
+   * and incrementing token_version atomically.
    */
-  async verifyEmailAndConsolidate(
-    userId: string,
-    email: string,
-    app: string,
-    pendingPhash?: string,
-  ): Promise<number | null> {
-    const normalizedEmail = this.normalizeEmail(email);
-    const cleanupStmt =
-      app === "sso"
-        ? this.db
-            .prepare("DELETE FROM users WHERE email = ? AND email_verified = 0 AND id != ?")
-            .bind(normalizedEmail, userId)
-        : this.db
-            .prepare("DELETE FROM users WHERE email = ? AND app = 'sso' AND email_verified = 0")
-            .bind(normalizedEmail);
-
+  async verifyEmail(userId: string, pendingPhash?: string): Promise<number | null> {
     if (pendingPhash !== undefined) {
-      const updateStmt = this.db
+      const result = await this.db
         .prepare(
           "UPDATE users SET phash = ?, email_verified = 1, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING token_version",
         )
-        .bind(pendingPhash, userId);
+        .bind(pendingPhash, userId)
+        .first<{ token_version: number }>();
 
-      const [updateResult] = await this.db.batch<{ token_version: number }>([updateStmt, cleanupStmt]);
-      const newVersion = updateResult?.results?.[0]?.token_version;
-      if (newVersion === undefined) {
+      if (!result) {
         throw new Error("User not found during verification password update");
       }
-      return newVersion;
+      return result.token_version;
     }
 
-    const verifyStmt = this.db
+    await this.db
       .prepare("UPDATE users SET email_verified = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-      .bind(userId);
-    await this.db.batch([verifyStmt, cleanupStmt]);
+      .bind(userId)
+      .run();
     return null;
   }
 
   async create(user: Omit<UserRecord, "created_at" | "updated_at">): Promise<void> {
     await this.db
       .prepare(
-        `INSERT INTO users (id, app, email, phash, metadata, email_verified, token_version, two_factor_secret, two_factor_enabled, is_locked)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO users (id, email, phash, metadata, email_verified, token_version, two_factor_secret, two_factor_enabled, is_locked)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         user.id,
-        user.app,
         this.normalizeEmail(user.email),
         user.phash,
         user.metadata,
@@ -171,13 +98,6 @@ export class UserRepository {
       throw new Error("User not found during account lock");
     }
     return result.token_version;
-  }
-
-  async markEmailVerified(userId: string): Promise<void> {
-    await this.db
-      .prepare("UPDATE users SET email_verified = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-      .bind(userId)
-      .run();
   }
 
   async updatePassword(userId: string, phash: string): Promise<number> {
@@ -297,17 +217,9 @@ export class UserRepository {
     return result?.total || 0;
   }
 
-  async countByApp(appId: string): Promise<number> {
-    const result = await this.db
-      .prepare("SELECT COUNT(*) as total FROM users WHERE app = ?")
-      .bind(appId)
-      .first<{ total: number }>();
-    return result?.total || 0;
-  }
-
   async update(
     id: string,
-    data: Partial<Pick<UserRecord, "metadata" | "email_verified" | "app">>,
+    data: Partial<Pick<UserRecord, "metadata" | "email_verified">>,
     incrementVersion = false,
   ): Promise<UserRecord | null> {
     const updates: string[] = [];
@@ -320,10 +232,6 @@ export class UserRepository {
     if (data.email_verified !== undefined) {
       updates.push("email_verified = ?");
       params.push(data.email_verified);
-    }
-    if (data.app !== undefined) {
-      updates.push("app = ?");
-      params.push(data.app);
     }
     if (incrementVersion) {
       updates.push("token_version = token_version + 1");

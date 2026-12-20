@@ -7,7 +7,7 @@ import type { TokenRepository } from "@worker/repositories/token.repository";
 import type { UserTokenVersionRepository } from "@worker/repositories/user-token-version.repository";
 import type { UserRepository } from "@worker/repositories/user.repository";
 import { AuthMagicLinkService } from "@worker/services/auth-magic-link.service";
-import { AuthPasswordService, assertNoVerifiedAccountConflict } from "@worker/services/auth-password.service";
+import { AuthPasswordService } from "@worker/services/auth-password.service";
 import { AuthSessionService, type VerifySessionOptions } from "@worker/services/auth-session.service";
 import { AuthTwoFactorService } from "@worker/services/auth-two-factor.service";
 import type { EmailService } from "@worker/services/email.service";
@@ -34,6 +34,8 @@ export class AuthService {
   private readonly auditLogRepo: AuditLogRepository;
   private readonly loginAttemptRepo: LoginAttemptRepository;
   private readonly hashIterations: number;
+  private readonly globalAllowLogins: boolean;
+  private readonly globalAllowSignups: boolean;
   private readonly sessionService: AuthSessionService;
   private readonly passwordService: AuthPasswordService;
   private readonly twoFactorService: AuthTwoFactorService;
@@ -50,6 +52,8 @@ export class AuthService {
     loginAttemptRepo: LoginAttemptRepository,
     hashIterations: number,
     masterKey?: string,
+    globalAllowLogins = true,
+    globalAllowSignups = true,
   ) {
     this.userRepo = userRepo;
     this.tokenRepo = tokenRepo;
@@ -59,6 +63,8 @@ export class AuthService {
     this.auditLogRepo = auditLogRepo;
     this.loginAttemptRepo = loginAttemptRepo;
     this.hashIterations = hashIterations;
+    this.globalAllowLogins = globalAllowLogins;
+    this.globalAllowSignups = globalAllowSignups;
 
     this.sessionService = new AuthSessionService(
       userRepo,
@@ -67,6 +73,7 @@ export class AuthService {
       userTokenVersionRepo,
       appRepo,
       auditLogRepo,
+      globalAllowLogins,
     );
     this.passwordService = new AuthPasswordService(
       userRepo,
@@ -86,6 +93,7 @@ export class AuthService {
       this.sessionService,
       sessionRepo,
       masterKey,
+      globalAllowLogins,
     );
     this.magicLinkService = new AuthMagicLinkService(
       userRepo,
@@ -94,19 +102,49 @@ export class AuthService {
       emailService,
       auditLogRepo,
       this.sessionService,
+      globalAllowLogins,
     );
+  }
+
+  private async assertLoginsAllowed(appId: string | null): Promise<void> {
+    if (!this.globalAllowLogins) {
+      throw new AppError("Logins are currently disabled.", 403);
+    }
+
+    if (appId) {
+      const appRecord = await this.appRepo.findById(appId);
+      if (!appRecord || appRecord.allow_logins === 0) {
+        throw new AppError("Logins are currently disabled for this application.", 403);
+      }
+    }
+  }
+
+  private async assertSignupsAllowed(appId: string | null): Promise<void> {
+    if (!this.globalAllowSignups) {
+      throw new AppError("Registrations are currently closed.", 403);
+    }
+
+    if (appId) {
+      const appRecord = await this.appRepo.findById(appId);
+      if (!appRecord || appRecord.allow_signups === 0) {
+        throw new AppError("Registrations are currently closed for this application.", 403);
+      }
+    }
   }
 
   async getUser(userId: string): Promise<UserRecord | null> {
     return await this.userRepo.findById(userId);
   }
 
-  async login(email: string, password: string, appId: string, ip: string, userAgent: string): Promise<LoginResult> {
+  async login(
+    email: string,
+    password: string,
+    appId: string | null,
+    ip: string,
+    userAgent: string,
+  ): Promise<LoginResult> {
     const normalizedEmail = email.trim().toLowerCase();
-    const appRecord = await this.appRepo.findById(appId);
-    if (!appRecord || appRecord.allow_logins === 0) {
-      throw new AppError("Logins are currently disabled for this application.", 403);
-    }
+    await this.assertLoginsAllowed(appId);
 
     const { ipAttempts, emailAttempts } = await this.loginAttemptRepo.getAttemptCounts(normalizedEmail, ip);
     if (ipAttempts >= MAX_IP_LOGIN_ATTEMPTS) {
@@ -125,7 +163,7 @@ export class AuthService {
       throw new AppError("Too many failed login attempts for this account. Please try again in 15 minutes.", 429);
     }
 
-    const user = await this.userRepo.findForLogin(normalizedEmail, appId);
+    const user = await this.userRepo.findByEmail(normalizedEmail);
     const isPasswordVerified = await this.passwordService.verifyPasswordSafe(password, user);
 
     if (!user || !isPasswordVerified) {
@@ -134,7 +172,7 @@ export class AuthService {
         email: normalizedEmail,
         ip,
         userAgent,
-        details: { reason: "invalid_credentials", appId },
+        details: appId ? { reason: "invalid_credentials", appId } : { reason: "invalid_credentials" },
       });
 
       if (
@@ -153,13 +191,6 @@ export class AuthService {
       throw new AppError("Invalid email or password", 401);
     }
 
-    if (user.app === "sso" && appId !== "sso") {
-      const ssoApp = await this.appRepo.findById("sso");
-      if (!ssoApp || ssoApp.allow_logins === 0) {
-        throw new AppError("Single sign-on is currently disabled.", 403);
-      }
-    }
-
     if (user.is_locked === 1) {
       await this.auditLogRepo.log({
         action: "login_failed_locked",
@@ -167,7 +198,7 @@ export class AuthService {
         email: user.email,
         ip,
         userAgent,
-        details: { appId },
+        details: appId ? { appId } : undefined,
       });
       throw new AppError("This account has been locked. Please contact support.", 403);
     }
@@ -199,59 +230,22 @@ export class AuthService {
   async loginWithOAuth(
     email: string,
     provider: string,
-    appId: string,
+    appId: string | null,
     ip: string,
     userAgent: string,
   ): Promise<LoginResult> {
     const normalizedEmail = email.trim().toLowerCase();
-    const appRecord = await this.appRepo.findById(appId);
-    if (!appRecord || appRecord.allow_logins === 0) {
-      throw new AppError("Logins are currently disabled for this application.", 403);
-    }
+    await this.assertLoginsAllowed(appId);
 
-    let user = await this.userRepo.findForLogin(normalizedEmail, appId);
-
-    // Prevent unverified app-account pre-squatting from trapping an OAuth user outside SSO
-    if (
-      user &&
-      user.email_verified === 0 &&
-      user.app !== "sso" &&
-      !(await this.userRepo.hasAnyVerifiedAppAccount(normalizedEmail))
-    ) {
-      const ssoAppRecord = await this.appRepo.findById("sso");
-      if (ssoAppRecord && ssoAppRecord.allow_signups === 1 && ssoAppRecord.allow_logins === 1) {
-        await this.userRepo.deleteUnverifiedByEmail(normalizedEmail);
-        user = null;
-      }
-    }
+    let user = await this.userRepo.findByEmail(normalizedEmail);
 
     if (!user) {
-      if (appRecord.allow_signups === 0) {
-        throw new AppError("Registrations are currently closed for this application.", 403);
-      }
-
-      if (appId !== "sso") {
-        const ssoAppRecord = await this.appRepo.findById("sso");
-        if (!ssoAppRecord || ssoAppRecord.allow_signups === 0) {
-          throw new AppError("Registrations are currently closed for this application.", 403);
-        }
-        if (ssoAppRecord.allow_logins === 0) {
-          throw new AppError("Single sign-on is currently disabled.", 403);
-        }
-      }
-
-      if (await this.userRepo.hasAnyVerifiedAppAccount(normalizedEmail)) {
-        throw new AppError("An app-level account already exists for this email.", 409);
-      }
-
-      // Remove any unverified squatted app records before provisioning the verified SSO account
-      await this.userRepo.deleteUnverifiedByEmail(normalizedEmail);
+      await this.assertSignupsAllowed(appId);
 
       const userId = generateUUIDv7();
       try {
         await this.userRepo.create({
           id: userId,
-          app: "sso",
           email: normalizedEmail,
           phash: `OAUTH:${provider.toUpperCase()}`,
           metadata: JSON.stringify({ provider }),
@@ -274,13 +268,6 @@ export class AuthService {
       throw new AppError("Failed to sync user", 500);
     }
 
-    if (user.app === "sso" && appId !== "sso") {
-      const ssoApp = await this.appRepo.findById("sso");
-      if (!ssoApp || ssoApp.allow_logins === 0) {
-        throw new AppError("Single sign-on is currently disabled.", 403);
-      }
-    }
-
     if (user.is_locked === 1) {
       await this.auditLogRepo.log({
         action: "login_failed_locked",
@@ -288,19 +275,14 @@ export class AuthService {
         email: user.email,
         ip,
         userAgent,
-        details: { appId, method: `oauth_${provider}` },
+        details: appId ? { appId, method: `oauth_${provider}` } : { method: `oauth_${provider}` },
       });
       throw new AppError("This account has been locked. Please contact support.", 403);
     }
 
-    // If an unverified password registration existed for this email, clear the untrusted password hash atomically
+    // If an unverified password registration existed for this email, replace the untrusted password hash atomically
     if (user.email_verified === 0) {
-      const newVersion = await this.userRepo.verifyEmailAndConsolidate(
-        user.id,
-        normalizedEmail,
-        user.app,
-        `OAUTH:${provider.toUpperCase()}`,
-      );
+      const newVersion = await this.userRepo.verifyEmail(user.id, `OAUTH:${provider.toUpperCase()}`);
       if (newVersion !== null) {
         await this.userTokenVersionRepo.setUserVersion(user.id, newVersion);
       }
@@ -317,83 +299,46 @@ export class AuthService {
   async register(
     email: string,
     password: string,
-    appId: string,
+    appId: string | null,
     redirect: string,
     ip: string,
     userAgent: string,
   ): Promise<void> {
     const normalizedEmail = email.trim().toLowerCase();
-    const appRecord = await this.appRepo.findById(appId);
-    if (!appRecord || appRecord.allow_signups === 0) {
-      throw new AppError("Registrations are currently closed for this application.", 403);
-    }
+    await this.assertSignupsAllowed(appId);
 
     // Derive password hash upfront to equalize timing across existing and new email addresses
     const phash = await hashPassword(password, this.hashIterations);
+    const existingUser = await this.userRepo.findByEmail(normalizedEmail);
 
-    const existingSso = await this.userRepo.findByEmailAndApp(normalizedEmail, "sso");
-    if (existingSso && existingSso.email_verified === 1) {
-      await this.auditLogRepo.log({
-        action: "register_conflict_ignored",
-        userId: existingSso.id,
-        email: normalizedEmail,
-        ip,
-        userAgent,
-        details: { appId, reason: "sso_exists" },
-      });
-      return;
-    }
-
-    if (appId === "sso" && (await this.userRepo.hasAnyVerifiedAppAccount(normalizedEmail))) {
-      await this.auditLogRepo.log({
-        action: "register_conflict_ignored",
-        email: normalizedEmail,
-        ip,
-        userAgent,
-        details: { appId, reason: "verified_app_exists" },
-      });
-      return;
-    }
-
-    const existingAppUser =
-      appId === "sso" ? existingSso : await this.userRepo.findByEmailAndApp(normalizedEmail, appId);
-
-    if (existingAppUser) {
-      if (existingAppUser.email_verified === 1 || existingAppUser.is_locked === 1) {
+    if (existingUser) {
+      if (existingUser.email_verified === 1 || existingUser.is_locked === 1) {
+        const reason = existingUser.is_locked === 1 ? "account_locked" : "already_verified";
         await this.auditLogRepo.log({
           action: "register_conflict_ignored",
-          userId: existingAppUser.id,
+          userId: existingUser.id,
           email: normalizedEmail,
           ip,
           userAgent,
-          details: {
-            appId,
-            reason: existingAppUser.is_locked === 1 ? "account_locked" : "already_verified",
-          },
+          details: appId ? { appId, reason } : { reason },
         });
         return;
       }
 
-      const acquiredCooldown = await this.tokenRepo.tryAcquireVerificationEmailCooldown(existingAppUser.id, 60);
+      const acquiredCooldown = await this.tokenRepo.tryAcquireVerificationEmailCooldown(existingUser.id, 60);
       if (!acquiredCooldown) {
         return;
       }
 
       // Bind the new password hash to the verification token rather than overwriting users.phash prior to email confirmation
       const token = crypto.randomUUID();
-      await this.tokenRepo.saveEmailVerificationToken(
-        token,
-        existingAppUser.id,
-        existingAppUser.token_version,
-        900,
-        phash,
-      );
+      await this.tokenRepo.saveEmailVerificationToken(token, existingUser.id, existingUser.token_version, 900, phash);
 
       try {
-        await this.emailService.sendVerificationEmail(normalizedEmail, token, appId, redirect);
+        await this.emailService.sendVerificationEmail(normalizedEmail, token, appId ?? undefined, redirect);
       } catch (error: unknown) {
         await Promise.allSettled([
-          this.tokenRepo.releaseVerificationEmailCooldown(existingAppUser.id),
+          this.tokenRepo.releaseVerificationEmailCooldown(existingUser.id),
           this.tokenRepo.deleteEmailVerificationToken(token),
         ]);
         throw error;
@@ -401,11 +346,11 @@ export class AuthService {
 
       await this.auditLogRepo.log({
         action: "register",
-        userId: existingAppUser.id,
+        userId: existingUser.id,
         email: normalizedEmail,
         ip,
         userAgent,
-        details: { appId, overwrittenUnverified: true },
+        details: appId ? { appId, overwrittenUnverified: true } : { overwrittenUnverified: true },
       });
       return;
     }
@@ -415,7 +360,6 @@ export class AuthService {
     try {
       await this.userRepo.create({
         id: userId,
-        app: appId,
         email: normalizedEmail,
         phash,
         metadata: "{}",
@@ -441,7 +385,7 @@ export class AuthService {
     await this.tokenRepo.saveEmailVerificationToken(token, userId, 1);
 
     try {
-      await this.emailService.sendVerificationEmail(normalizedEmail, token, appId, redirect);
+      await this.emailService.sendVerificationEmail(normalizedEmail, token, appId ?? undefined, redirect);
     } catch (error: unknown) {
       await Promise.allSettled([
         this.tokenRepo.releaseVerificationEmailCooldown(userId),
@@ -457,19 +401,19 @@ export class AuthService {
       email: normalizedEmail,
       ip,
       userAgent,
-      details: { appId },
+      details: appId ? { appId } : undefined,
     });
   }
 
   async requestNewVerification(
     email: string,
-    appId: string,
+    appId: string | null,
     redirect: string,
     ip: string,
     userAgent: string,
   ): Promise<void> {
     const normalizedEmail = email.trim().toLowerCase();
-    const user = await this.userRepo.findForLogin(normalizedEmail, appId);
+    const user = await this.userRepo.findByEmail(normalizedEmail);
     if (!user || user.email_verified === 1) {
       return;
     }
@@ -483,7 +427,7 @@ export class AuthService {
     await this.tokenRepo.saveEmailVerificationToken(token, user.id, user.token_version);
 
     try {
-      await this.emailService.sendVerificationEmail(user.email, token, appId, redirect);
+      await this.emailService.sendVerificationEmail(user.email, token, appId ?? undefined, redirect);
     } catch (error: unknown) {
       await Promise.allSettled([
         this.tokenRepo.releaseVerificationEmailCooldown(user.id),
@@ -526,14 +470,7 @@ export class AuthService {
       throw new AppError("Verification link is invalid or has expired.", 400);
     }
 
-    await assertNoVerifiedAccountConflict(this.userRepo, user);
-
-    const newVersion = await this.userRepo.verifyEmailAndConsolidate(
-      user.id,
-      user.email,
-      user.app,
-      tokenData.pendingPhash,
-    );
+    const newVersion = await this.userRepo.verifyEmail(user.id, tokenData.pendingPhash);
     if (newVersion !== null) {
       await this.userTokenVersionRepo.setUserVersion(user.id, newVersion);
     }
@@ -549,7 +486,7 @@ export class AuthService {
 
   verifySession(
     sessionId: string,
-    requiredAppId: string,
+    requiredAppId?: string | null,
     currentIp?: string,
     currentUserAgent?: string,
     options?: VerifySessionOptions,
@@ -557,23 +494,19 @@ export class AuthService {
     return this.sessionService.verifySession(sessionId, requiredAppId, currentIp, currentUserAgent, options);
   }
 
-  logout(sessionId: string, expectedAppId?: string): Promise<void> {
-    return this.sessionService.logout(sessionId, expectedAppId);
+  logout(sessionId: string): Promise<void> {
+    return this.sessionService.logout(sessionId);
   }
 
   logoutAll(userId: string, ip: string, userAgent: string): Promise<void> {
     return this.sessionService.logoutAll(userId, ip, userAgent);
   }
 
-  logoutAllByEmail(email: string, ip: string, userAgent: string): Promise<void> {
-    return this.sessionService.logoutAllByEmail(email, ip, userAgent);
+  requestPasswordReset(email: string, ip: string, userAgent: string): Promise<void> {
+    return this.passwordService.requestPasswordReset(email, ip, userAgent);
   }
 
-  requestPasswordReset(email: string, appId: string, ip: string, userAgent: string): Promise<void> {
-    return this.passwordService.requestPasswordReset(email, appId, ip, userAgent);
-  }
-
-  resetPassword(token: string, newPassword: string, ip: string, userAgent: string): Promise<string> {
+  resetPassword(token: string, newPassword: string, ip: string, userAgent: string): Promise<void> {
     return this.passwordService.resetPassword(token, newPassword, ip, userAgent);
   }
 
@@ -587,11 +520,17 @@ export class AuthService {
     return this.passwordService.changePassword(userId, currentPassword, newPassword, ip, userAgent);
   }
 
-  requestMagicLink(email: string, appId: string, redirect: string, ip: string, userAgent: string): Promise<void> {
+  requestMagicLink(
+    email: string,
+    appId: string | null,
+    redirect: string,
+    ip: string,
+    userAgent: string,
+  ): Promise<void> {
     return this.magicLinkService.requestMagicLink(email, appId, redirect, ip, userAgent);
   }
 
-  verifyMagicLink(token: string, requiredAppId: string, ip: string, userAgent: string): Promise<LoginResult> {
+  verifyMagicLink(token: string, requiredAppId: string | null, ip: string, userAgent: string): Promise<LoginResult> {
     return this.magicLinkService.verifyMagicLink(token, requiredAppId, ip, userAgent);
   }
 
@@ -600,7 +539,7 @@ export class AuthService {
     code: string,
     ip: string,
     userAgent: string,
-    expectedAppId?: string,
+    expectedAppId?: string | null,
   ): Promise<LoginSuccessResult> {
     return this.twoFactorService.verifyTwoFactorLogin(token, code, ip, userAgent, expectedAppId);
   }

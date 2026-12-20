@@ -21,6 +21,7 @@ export class AuthTwoFactorService {
   private readonly sessionService: AuthSessionService;
   private readonly sessionRepo: SessionRepository | undefined;
   private readonly masterKey: string | undefined;
+  private readonly globalAllowLogins: boolean;
 
   constructor(
     userRepo: UserRepository,
@@ -31,6 +32,7 @@ export class AuthTwoFactorService {
     sessionService: AuthSessionService,
     sessionRepo?: SessionRepository,
     masterKey?: string,
+    globalAllowLogins = true,
   ) {
     this.userRepo = userRepo;
     this.tokenRepo = tokenRepo;
@@ -40,6 +42,7 @@ export class AuthTwoFactorService {
     this.sessionService = sessionService;
     this.sessionRepo = sessionRepo;
     this.masterKey = masterKey;
+    this.globalAllowLogins = globalAllowLogins;
   }
 
   private async rotateVersionKeepingCurrentSession(userId: string, activeSessionId?: string): Promise<void> {
@@ -64,7 +67,7 @@ export class AuthTwoFactorService {
     code: string,
     ip: string,
     userAgent: string,
-    expectedAppId?: string,
+    expectedAppId?: string | null,
   ): Promise<LoginSuccessResult> {
     const loginData = await this.tokenRepo.getTwoFactorLoginData(token);
     if (!loginData) {
@@ -76,7 +79,7 @@ export class AuthTwoFactorService {
       throw new AppError("Too many failed verification attempts. Please try again in 5 minutes.", 429);
     }
 
-    if (expectedAppId && loginData.appId !== expectedAppId) {
+    if ((loginData.appId ?? null) !== (expectedAppId ?? null)) {
       throw new AppError("Application context mismatch for two-factor verification.", 400);
     }
 
@@ -92,9 +95,15 @@ export class AuthTwoFactorService {
       throw new AppError("Session invalid (Client Mismatch)", 401);
     }
 
-    const appRecord = await this.appRepo.findById(loginData.appId);
-    if (!appRecord || appRecord.allow_logins === 0) {
-      throw new AppError("Logins are currently disabled for this application.", 403);
+    if (!this.globalAllowLogins) {
+      throw new AppError("Logins are currently disabled.", 403);
+    }
+
+    if (loginData.appId) {
+      const appRecord = await this.appRepo.findById(loginData.appId);
+      if (!appRecord || appRecord.allow_logins === 0) {
+        throw new AppError("Logins are currently disabled for this application.", 403);
+      }
     }
 
     const user = await this.userRepo.findById(loginData.userId);
@@ -108,13 +117,6 @@ export class AuthTwoFactorService {
       throw new AppError("Session expired. Please log in again.", 401);
     }
 
-    if (user.app === "sso" && loginData.appId !== "sso") {
-      const ssoApp = await this.appRepo.findById("sso");
-      if (!ssoApp || ssoApp.allow_logins === 0) {
-        throw new AppError("Single sign-on is currently disabled.", 403);
-      }
-    }
-
     if (user.is_locked === 1) {
       await this.tokenRepo.deleteTwoFactorLoginToken(token);
       await this.auditLogRepo.log({
@@ -123,7 +125,7 @@ export class AuthTwoFactorService {
         email: user.email,
         ip,
         userAgent,
-        details: { appId: loginData.appId, method: "2fa" },
+        details: loginData.appId ? { appId: loginData.appId, method: "2fa" } : { method: "2fa" },
       });
       throw new AppError("This account has been locked. Please contact support.", 403);
     }
@@ -184,10 +186,10 @@ export class AuthTwoFactorService {
       email: user.email,
       ip,
       userAgent,
-      details: { appId: loginData.appId, sessionRef, method: "2fa" },
+      details: loginData.appId ? { appId: loginData.appId, sessionRef, method: "2fa" } : { sessionRef, method: "2fa" },
     });
 
-    return { requires2FA: false, sessionId, app: user.app };
+    return { requires2FA: false, sessionId };
   }
 
   async enableTwoFactor(

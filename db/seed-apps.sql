@@ -1,4 +1,4 @@
-INSERT INTO "apps"("id", "name", "description", "icon", "prod_url", "dev_url", "allow_signups", "allow_logins", "created_at", "updated_at")
+INSERT INTO "apps"("id", "name", "description", "icon", "prod_url", "dev_url", "allow_signups", "allow_logins", "show_on_dashboard", "created_at", "updated_at")
 VALUES
   (
     'hodan',
@@ -9,6 +9,7 @@ VALUES
     'http://localhost:5173',
     0,
     0,
+    1,
     '2026-04-22 15:09:54',
     '2026-04-22 15:09:54'
   ),
@@ -19,6 +20,7 @@ VALUES
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">     <g fill="currentColor">         <path d="M20.716 11.636H41.091L14.716 52.364H7Z"/>         <path d="M43.284 52.364H22.909L49.284 11.636H57Z"/>     </g> </svg>',
     'https://lafyeri.zerdalu.com',
     'http://localhost:7101',
+    1,
     1,
     1,
     '2026-04-30 10:13:44',

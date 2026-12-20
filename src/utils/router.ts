@@ -150,6 +150,19 @@ export function useRouterLocation(): RouterLocation {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-export function buildAuthQuery(appId: string, redirect: string): string {
-  return new URLSearchParams({ app_id: appId, redirect }).toString();
+export function buildAuthQuery(appId: string | null | undefined, redirect: string): string {
+  const params = new URLSearchParams();
+  const normalizedAppId = appId?.trim();
+  if (normalizedAppId) {
+    params.set("app_id", normalizedAppId);
+  }
+  if (redirect && redirect !== "/") {
+    params.set("redirect", redirect);
+  }
+  return params.toString();
+}
+
+export function buildAuthPath(pathname: string, appId: string | null | undefined, redirect = "/"): string {
+  const qs = buildAuthQuery(appId, redirect);
+  return qs ? `${pathname}?${qs}` : pathname;
 }

@@ -1,5 +1,4 @@
 import type { AdminUpdateUserInput, AdminUserView, PaginatedResult } from "@shared/schemas/admin";
-import type { AppRepository } from "@worker/repositories/app.repository";
 import type { AuditLogRepository } from "@worker/repositories/audit-log.repository";
 import type { TokenRepository } from "@worker/repositories/token.repository";
 import type { UserTokenVersionRepository } from "@worker/repositories/user-token-version.repository";
@@ -11,7 +10,6 @@ import { hashPassword } from "@worker/utils/crypto";
 function toAdminUserView(user: UserRecord): AdminUserView {
   return {
     id: user.id,
-    app: user.app,
     email: user.email,
     email_verified: user.email_verified,
     token_version: user.token_version,
@@ -28,7 +26,6 @@ export class AdminUserService {
   private readonly userRepo: UserRepository;
   private readonly auditLogRepo: AuditLogRepository;
   private readonly userTokenVersionRepo: UserTokenVersionRepository;
-  private readonly appRepo: AppRepository;
   private readonly tokenRepo: TokenRepository;
   private readonly hashIterations: number;
 
@@ -36,14 +33,12 @@ export class AdminUserService {
     userRepo: UserRepository,
     auditLogRepo: AuditLogRepository,
     userTokenVersionRepo: UserTokenVersionRepository,
-    appRepo: AppRepository,
     tokenRepo: TokenRepository,
     hashIterations: number,
   ) {
     this.userRepo = userRepo;
     this.auditLogRepo = auditLogRepo;
     this.userTokenVersionRepo = userTokenVersionRepo;
-    this.appRepo = appRepo;
     this.tokenRepo = tokenRepo;
     this.hashIterations = hashIterations;
   }
@@ -77,30 +72,8 @@ export class AdminUserService {
       throw new AppError("User not found", 404);
     }
 
-    const isAppChanged = data.app !== undefined && data.app !== user.app;
-
-    if (data.app !== undefined) {
-      const targetApp = await this.appRepo.findById(data.app);
-      if (!targetApp) {
-        throw new AppError("Target application does not exist.", 400);
-      }
-
-      if (isAppChanged) {
-        const existingForEmail = await this.userRepo.findAllByEmail(user.email);
-        const otherAccounts = existingForEmail.filter((entry) => entry.id !== user.id);
-
-        if (data.app === "sso" && otherAccounts.length > 0) {
-          throw new AppError("Cannot assign user to SSO while app-specific accounts exist for this email.", 409);
-        }
-
-        if (otherAccounts.some((entry) => entry.app === "sso" || entry.app === data.app)) {
-          throw new AppError("An account for this email already exists on the target application or SSO.", 409);
-        }
-      }
-    }
-
-    const updates: { metadata?: string; email_verified?: 0 | 1; app?: string } = {};
-    const auditDetails: { metadata?: string; email_verified?: number; app?: string } = {};
+    const updates: { metadata?: string; email_verified?: 0 | 1 } = {};
+    const auditDetails: { metadata?: string; email_verified?: number } = {};
 
     if (data.metadata !== undefined) {
       const serialized = JSON.stringify(data.metadata);
@@ -111,14 +84,10 @@ export class AdminUserService {
       updates.email_verified = data.email_verified;
       auditDetails.email_verified = data.email_verified;
     }
-    if (data.app !== undefined) {
-      updates.app = data.app;
-      auditDetails.app = data.app;
-    }
 
     const isEmailUnverified = data.email_verified === 0 && user.email_verified === 1;
     const isMetadataChanged = updates.metadata !== undefined && updates.metadata !== user.metadata;
-    const shouldRotateVersion = isAppChanged || isEmailUnverified || isMetadataChanged;
+    const shouldRotateVersion = isEmailUnverified || isMetadataChanged;
 
     const updatedUser = await this.userRepo.update(userId, updates, shouldRotateVersion);
     if (!updatedUser) {
@@ -194,11 +163,8 @@ export class AdminUserService {
       throw new AppError("User not found", 404);
     }
 
-    const accountsForEmail = await this.userRepo.findAllByEmail(user.email);
-    const hasOtherAccounts = accountsForEmail.some((entry) => entry.id !== userId);
-
     await this.userRepo.executeBatch([
-      this.auditLogRepo.prepareAnonymizeByUserId(userId, hasOtherAccounts ? undefined : user.email),
+      this.auditLogRepo.prepareAnonymizeByUserId(userId, user.email),
       ...this.tokenRepo.prepareDeleteUserArtifacts(userId),
       this.userRepo.prepareDelete(userId),
       this.auditLogRepo.prepareLog({
