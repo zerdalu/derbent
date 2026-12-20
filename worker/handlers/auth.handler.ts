@@ -61,7 +61,7 @@ export class AuthHandler {
           description: appRecord.description || "",
           icon: appRecord.icon || null,
           url: config.APP_ENV === "development" ? appRecord.dev_url : appRecord.prod_url,
-          allowSignups: appRecord.allow_signups === 1,
+          allowSignups: allowSignups && appRecord.allow_signups === 1,
           allowLogins: allowLogins && appRecord.allow_logins === 1,
         }));
 

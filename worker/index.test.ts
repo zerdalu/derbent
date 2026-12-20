@@ -1,4 +1,5 @@
-import { DashboardDataSchema } from "@shared/schemas/auth";
+import { AdminUpdateAppSchema } from "@shared/schemas/admin";
+import { AuthContextDataSchema, DashboardDataSchema } from "@shared/schemas/auth";
 import DerbentWorker, { adminApp, app } from "@worker/index";
 import { clearDynamicConfigCache } from "@worker/middleware/config.middleware";
 import { AppRepository, clearAppsCache } from "@worker/repositories/app.repository";
@@ -57,6 +58,11 @@ const RegisterResponseSchema = v.object({
 const DashboardResponseSchema = v.object({
   success: v.literal(true),
   data: DashboardDataSchema,
+});
+
+const AuthContextResponseSchema = v.object({
+  success: v.literal(true),
+  data: AuthContextDataSchema,
 });
 
 const AdminAppsResponseSchema = v.object({
@@ -719,10 +725,39 @@ describe("auth flows and KV caching", () => {
       updated_at: "2026-01-01 00:00:00",
     };
 
+    const { kv } = createMockKv();
+    const activeEnv = createTestEnv({
+      DB: createMockDb({ users: [user] }),
+      KV: kv,
+    });
+
+    const seedLoginRes = await app.request(
+      "http://localhost:7777/api/auth/login",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "http://localhost:7777",
+          "Sec-Fetch-Site": "same-origin",
+          "User-Agent": "Vitest-Agent",
+        },
+        body: JSON.stringify({
+          email: "user@example.com",
+          password: "correct-horse-battery",
+          redirect: "/",
+        }),
+      },
+      activeEnv,
+    );
+    expect(seedLoginRes.status).toBe(200);
+    const cookieMatch = (seedLoginRes.headers.get("set-cookie") ?? "").match(/derbent_session=([^;]+)/);
+    const cookieHeader = `${SESSION_COOKIE_NAME}=${cookieMatch?.[1] ?? ""}`;
+
     const disabledEnv = createTestEnv({
       ALLOW_LOGINS: "false",
       ALLOW_SIGNUPS: "false",
       DB: createMockDb({ users: [user] }),
+      KV: kv,
     });
 
     const loginRes = await app.request(
@@ -767,6 +802,52 @@ describe("auth flows and KV caching", () => {
       disabledEnv,
     );
     expect(registerRes.status).toBe(403);
+
+    const worker = new DerbentWorker(createMockExecutionContext(), disabledEnv);
+    const rpcVerify = await worker.verifySession(cookieHeader, "lafyeri", "127.0.0.1", "Vitest-Agent");
+    expect(rpcVerify.ok).toBe(false);
+    if (!rpcVerify.ok) {
+      expect(rpcVerify.status).toBe(403);
+    }
+
+    const dashboardRes = await app.request("http://localhost:7777/api/auth/dashboard", undefined, disabledEnv);
+    expect(dashboardRes.status).toBe(200);
+    const dashboardPayload = v.parse(DashboardResponseSchema, await dashboardRes.json());
+    expect(dashboardPayload.data.allowLogins).toBe(false);
+    expect(dashboardPayload.data.allowSignups).toBe(false);
+    expect(dashboardPayload.data.apps[0]?.allowLogins).toBe(false);
+    expect(dashboardPayload.data.apps[0]?.allowSignups).toBe(false);
+  });
+
+  it("allows absolute redirects to BASE_URL when app_id is omitted and rejects untrusted origins", async (): Promise<void> => {
+    const env = createTestEnv();
+
+    const selfRes = await app.request(
+      "http://localhost:7777/api/auth/context?redirect=http%3A%2F%2Flocalhost%3A7777%2F2fa%2Fsetup",
+      undefined,
+      env,
+    );
+    expect(selfRes.status).toBe(200);
+    const selfPayload = v.parse(AuthContextResponseSchema, await selfRes.json());
+    expect(selfPayload.data.appId).toBeNull();
+    expect(selfPayload.data.redirect).toBe("http://localhost:7777/2fa/setup");
+
+    const evilRes = await app.request(
+      "http://localhost:7777/api/auth/context?redirect=https%3A%2F%2Fevil.example%2Fphish",
+      undefined,
+      env,
+    );
+    expect(evilRes.status).toBe(200);
+    const evilPayload = v.parse(AuthContextResponseSchema, await evilRes.json());
+    expect(evilPayload.data.redirect).toBe("/");
+  });
+
+  it("does not inject default flag values on partial AdminUpdateAppSchema payloads", (): void => {
+    const parsed = v.parse(AdminUpdateAppSchema, { name: "Renamed App" });
+    expect(parsed).toEqual({ name: "Renamed App" });
+    expect(parsed.allow_signups).toBeUndefined();
+    expect(parsed.allow_logins).toBeUndefined();
+    expect(parsed.show_on_dashboard).toBeUndefined();
   });
 
   it("issues an HttpOnly two_factor_challenge cookie without exposing twoFactorToken in JSON on 2FA login", async (): Promise<void> => {

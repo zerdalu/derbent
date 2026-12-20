@@ -131,12 +131,9 @@ export const AdminLockAccountSchema = v.object({
 });
 export type AdminLockAccountInput = v.InferOutput<typeof AdminLockAccountSchema>;
 
-export const AdminCreateAppSchema = v.object({
-  id: v.pipe(
-    v.string(),
-    v.minLength(1, "App ID is required."),
-    v.regex(/^[a-z0-9-]+$/, "App ID must be lowercase, alphanumeric, or dashes."),
-  ),
+const BinaryFlagSchema = v.union([v.literal(0), v.literal(1)]);
+
+const AdminAppFieldsSchema = v.object({
   name: v.pipe(v.string(), v.minLength(1, "App name is required.")),
   description: v.optional(v.nullable(v.string())),
   icon: v.optional(
@@ -161,13 +158,25 @@ export const AdminCreateAppSchema = v.object({
     v.url("Development URL must be a valid URL."),
     v.check(isHttpOrHttpsUrl, "Development URL must use http:// or https://."),
   ),
-  allow_signups: v.optional(v.union([v.literal(0), v.literal(1)]), 1),
-  allow_logins: v.optional(v.union([v.literal(0), v.literal(1)]), 1),
-  show_on_dashboard: v.optional(v.union([v.literal(0), v.literal(1)]), 1),
+  allow_signups: BinaryFlagSchema,
+  allow_logins: BinaryFlagSchema,
+  show_on_dashboard: BinaryFlagSchema,
+});
+
+export const AdminCreateAppSchema = v.object({
+  id: v.pipe(
+    v.string(),
+    v.minLength(1, "App ID is required."),
+    v.regex(/^[a-z0-9-]+$/, "App ID must be lowercase, alphanumeric, or dashes."),
+  ),
+  ...AdminAppFieldsSchema.entries,
+  allow_signups: v.optional(BinaryFlagSchema, 1),
+  allow_logins: v.optional(BinaryFlagSchema, 1),
+  show_on_dashboard: v.optional(BinaryFlagSchema, 1),
 });
 export type AdminCreateAppInput = v.InferOutput<typeof AdminCreateAppSchema>;
 
-export const AdminUpdateAppSchema = v.partial(v.omit(AdminCreateAppSchema, ["id"]));
+export const AdminUpdateAppSchema = v.partial(AdminAppFieldsSchema);
 export type AdminUpdateAppInput = v.InferOutput<typeof AdminUpdateAppSchema>;
 
 export const AdminUpdateSettingsSchema = v.strictObject({

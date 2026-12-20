@@ -167,6 +167,7 @@ export async function resolveAllowedOriginsForApp(
   appRepo: AppRepository,
   appRecord: AppRecord | null,
   appEnv?: string,
+  baseUrl?: string,
 ): Promise<readonly string[]> {
   if (appRecord !== null) {
     return getAllowedAppOrigins(appRecord, appEnv);
@@ -174,6 +175,9 @@ export async function resolveAllowedOriginsForApp(
 
   const allApps = await appRepo.findAll();
   const origins = new Set<string>();
+  if (baseUrl?.trim()) {
+    origins.add(baseUrl.trim());
+  }
   for (const candidate of allApps) {
     if (candidate.allow_logins === 1) {
       for (const origin of getAllowedAppOrigins(candidate, appEnv)) {
@@ -223,7 +227,7 @@ export async function resolveTargetApp(
     };
   }
 
-  const allowedOrigins = await resolveAllowedOriginsForApp(appRepo, null, config.APP_ENV);
+  const allowedOrigins = await resolveAllowedOriginsForApp(appRepo, null, config.APP_ENV, config.BASE_URL);
   const redirect = sanitizeRedirect(rawRedirect ?? "/", allowedOrigins);
   return {
     app: null,

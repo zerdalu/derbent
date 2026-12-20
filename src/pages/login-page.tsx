@@ -172,7 +172,9 @@ export function LoginPage(): ReactElement {
     >
       {querySuccess ? <AuthAlert tone="success">{querySuccess}</AuthAlert> : null}
       {activeError ? <AuthAlert tone="danger">{activeError}</AuthAlert> : null}
-      {loginsDisabled ? <AuthAlert tone="danger">Logins are currently disabled.</AuthAlert> : null}
+      {loginsDisabled && activeError !== "Logins are currently disabled." ? (
+        <AuthAlert tone="danger">Logins are currently disabled.</AuthAlert>
+      ) : null}
 
       {showOAuth && context ? (
         <div className="flex flex-col gap-4">
@@ -257,35 +259,39 @@ export function LoginPage(): ReactElement {
         </Button>
       </form>
 
-      <div className="flex flex-col gap-2 text-center font-sans text-sm text-text-secondary">
-        <p>
-          Or{" "}
-          <a
-            href={magicLinkPath}
-            onClick={(event) => {
-              handleSpaNavigation(event, magicLinkPath);
-            }}
-            className="inline-flex min-h-hit items-center rounded-control px-1 font-ui text-text-primary focus-ring hover:underline"
-          >
-            sign in with a Magic Link
-          </a>
-        </p>
+      {!loginsDisabled || context?.allowSignups === true ? (
+        <div className="flex flex-col gap-2 text-center font-sans text-sm text-text-secondary">
+          {!loginsDisabled ? (
+            <p>
+              Or{" "}
+              <a
+                href={magicLinkPath}
+                onClick={(event) => {
+                  handleSpaNavigation(event, magicLinkPath);
+                }}
+                className="inline-flex min-h-hit items-center rounded-control px-1 font-ui text-text-primary focus-ring hover:underline"
+              >
+                sign in with a Magic Link
+              </a>
+            </p>
+          ) : null}
 
-        {context?.allowSignups === true ? (
-          <p>
-            Don&apos;t have an account?{" "}
-            <a
-              href={registerPath}
-              onClick={(event) => {
-                handleSpaNavigation(event, registerPath);
-              }}
-              className="inline-flex min-h-hit items-center rounded-control px-1 font-ui text-text-primary focus-ring hover:underline"
-            >
-              Sign up
-            </a>
-          </p>
-        ) : null}
-      </div>
+          {context?.allowSignups === true ? (
+            <p>
+              Don&apos;t have an account?{" "}
+              <a
+                href={registerPath}
+                onClick={(event) => {
+                  handleSpaNavigation(event, registerPath);
+                }}
+                className="inline-flex min-h-hit items-center rounded-control px-1 font-ui text-text-primary focus-ring hover:underline"
+              >
+                Sign up
+              </a>
+            </p>
+          ) : null}
+        </div>
+      ) : null}
     </AuthShell>
   );
 }

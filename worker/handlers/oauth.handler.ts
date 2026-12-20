@@ -184,7 +184,7 @@ export class OAuthHandler {
       const targetApp = await appRepo.findById(appId);
       allowedOrigins = targetApp ? await resolveAllowedOriginsForApp(appRepo, targetApp, config.APP_ENV) : [];
     } else {
-      allowedOrigins = await resolveAllowedOriginsForApp(appRepo, null, config.APP_ENV);
+      allowedOrigins = await resolveAllowedOriginsForApp(appRepo, null, config.APP_ENV, config.BASE_URL);
     }
     const redirect = sanitizeRedirect(parsedState.redirect, allowedOrigins);
 
@@ -328,7 +328,7 @@ export class OAuthHandler {
       const targetApp = await appRepo.findById(appId);
       allowedOrigins = targetApp ? await resolveAllowedOriginsForApp(appRepo, targetApp, config.APP_ENV) : [];
     } else {
-      allowedOrigins = await resolveAllowedOriginsForApp(appRepo, null, config.APP_ENV);
+      allowedOrigins = await resolveAllowedOriginsForApp(appRepo, null, config.APP_ENV, config.BASE_URL);
     }
     const redirect = sanitizeRedirect(parsedState.redirect, allowedOrigins);
 
