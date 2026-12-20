@@ -10,7 +10,7 @@ import {
   SuccessMessageDataSchema,
 } from "@shared/schemas/auth";
 import { Button, ButtonVariants, Field, FieldLabel, Input, Progress } from "@ui/index";
-import { useEffect, useState, type FormEvent, type MouseEvent, type ReactElement } from "react";
+import { useEffect, useState, type MouseEvent, type ReactElement, type SubmitEvent } from "react";
 import * as v from "valibot";
 
 type ChangePasswordGateState =
@@ -57,7 +57,7 @@ export function ForgotPasswordPage(): ReactElement {
     setSuccessMessage(res.data.message);
   };
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
+  const handleSubmit = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault();
     void submitForgot();
   };
@@ -159,7 +159,7 @@ export function ResetPasswordPage(): ReactElement {
     navigate("/login?success=password_reset");
   };
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
+  const handleSubmit = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault();
     void submitReset();
   };
@@ -303,7 +303,7 @@ export function ChangePasswordPage(): ReactElement {
     navigate("/login?success=password_changed");
   };
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
+  const handleSubmit = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault();
     void submitChange();
   };

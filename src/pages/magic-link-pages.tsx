@@ -4,7 +4,7 @@ import { buildAuthPath, navigate, scrubSearchParam, useRouterLocation } from "@/
 import { MagicWandIcon, SignInIcon } from "@phosphor-icons/react";
 import { LoginResultDataSchema, MagicLinkRequestInputSchema, SuccessMessageDataSchema } from "@shared/schemas/auth";
 import { Button, ButtonVariants, Field, FieldLabel, Input } from "@ui/index";
-import { useEffect, useState, type FormEvent, type MouseEvent, type ReactElement } from "react";
+import { useEffect, useState, type MouseEvent, type ReactElement, type SubmitEvent } from "react";
 import * as v from "valibot";
 
 export function MagicLinkPage(): ReactElement {
@@ -51,7 +51,7 @@ export function MagicLinkPage(): ReactElement {
     setSuccessMessage(res.data.message);
   };
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
+  const handleSubmit = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault();
     void submitRequest();
   };

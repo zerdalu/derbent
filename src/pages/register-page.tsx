@@ -9,7 +9,7 @@ import {
   type AuthContextData,
 } from "@shared/schemas/auth";
 import { Button, ButtonVariants, Field, FieldLabel, Input } from "@ui/index";
-import { useEffect, useState, type FormEvent, type MouseEvent, type ReactElement } from "react";
+import { useEffect, useState, type MouseEvent, type ReactElement, type SubmitEvent } from "react";
 import * as v from "valibot";
 
 interface LoadedAuthContext {
@@ -91,7 +91,7 @@ export function RegisterPage(): ReactElement {
     navigate(buildAuthPath("/verify-pending", effectiveAppId, res.data.redirect));
   };
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
+  const handleSubmit = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault();
     void submitRegistration();
   };

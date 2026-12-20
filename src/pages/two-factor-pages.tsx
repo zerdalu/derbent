@@ -12,7 +12,7 @@ import {
   type TwoFactorSetupStateData,
 } from "@shared/schemas/auth";
 import { Badge, BadgeVariants, Button, ButtonVariants, Field, FieldLabel, Input, Progress } from "@ui/index";
-import { useEffect, useState, type FormEvent, type MouseEvent, type ReactElement } from "react";
+import { useEffect, useState, type MouseEvent, type ReactElement, type SubmitEvent } from "react";
 import * as v from "valibot";
 
 type SetupFetchState =
@@ -62,7 +62,7 @@ export function TwoFactorVerifyPage(): ReactElement {
     navigate(res.data.redirect);
   };
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
+  const handleSubmit = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault();
     void submitVerify();
   };
@@ -179,12 +179,12 @@ export function TwoFactorSetupPage(): ReactElement {
     navigate(`/?success=${successParam}`);
   };
 
-  const handleEnableSubmit = (event: FormEvent<HTMLFormElement>): void => {
+  const handleEnableSubmit = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault();
     void submitToggle("/api/auth/2fa/enable", "2fa_enabled");
   };
 
-  const handleDisableSubmit = (event: FormEvent<HTMLFormElement>): void => {
+  const handleDisableSubmit = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault();
     void submitToggle("/api/auth/2fa/disable", "2fa_disabled");
   };
