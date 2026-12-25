@@ -79,19 +79,13 @@ function ServiceRow({ app, isSignedIn }: ServiceRowProps): ReactElement {
       <div className="flex min-w-0 items-center gap-3.5">
         <div
           className={cn(
-            "relative flex size-11 shrink-0 items-center justify-center rounded-control border transition-control duration-control ease-ui",
+            "flex size-11 shrink-0 items-center justify-center rounded-control border transition-control duration-control ease-ui",
             isSignedIn && isAvailable
               ? "border-accent-border bg-surface-sunken text-text-primary shadow-recessed-capsule"
               : "border-border-default bg-surface-sunken/60 text-text-secondary",
           )}
         >
           <AppIcon iconSvg={app.icon} className="size-5" />
-          {isSignedIn && isAvailable ? (
-            <span
-              aria-hidden="true"
-              className="absolute -top-1 -right-1 size-2 rounded-track bg-connector-active shadow-photonic-bar"
-            />
-          ) : null}
         </div>
 
         <div className="min-w-0">

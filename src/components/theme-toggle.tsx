@@ -77,7 +77,7 @@ export function ThemeToggle({ className }: ThemeToggleProps): ReactElement {
     <fieldset
       aria-label="Theme"
       className={cn(
-        "inline-flex h-control-md shrink-0 items-center rounded-control border border-node-border bg-node-glass p-0.5 shadow-control backdrop-blur-overlay",
+        "inline-flex h-control-md shrink-0 items-center rounded-control-group border border-node-border bg-node-glass p-0.5 shadow-control backdrop-blur-overlay",
         className,
       )}
     >

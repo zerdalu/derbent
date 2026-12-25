@@ -89,8 +89,8 @@ export function AuthShell({
         aria-hidden="true"
         className="pointer-events-none fixed inset-0 -z-10 flex items-center justify-center overflow-hidden"
       >
-        <div className="size-vault-ring-lg rotate-45 rounded-vault-diamond border border-border-subtle opacity-35" />
-        <div className="absolute size-vault-ring-md rotate-45 rounded-vault-diamond border border-border-subtle bg-node-step-outer/25 opacity-55 shadow-bezel-step" />
+        <div className="size-vault-ring-lg rotate-45 rounded-vault-diamond-lg border border-border-subtle opacity-35" />
+        <div className="absolute size-vault-ring-md rotate-45 rounded-vault-diamond-md border border-border-subtle bg-node-step-outer/25 opacity-55 shadow-bezel-step" />
         <div className="absolute size-vault-ring-sm rotate-45 rounded-vault-diamond border border-border-default bg-node-step-inner/35 opacity-70" />
       </div>
 

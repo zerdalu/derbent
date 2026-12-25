@@ -247,12 +247,12 @@ export function TwoFactorSetupPage(): ReactElement {
 
       {setupState && !setupState.enabled ? (
         <>
-          <div className="flex flex-col items-center gap-4 rounded-panel border border-border-subtle bg-surface-sunken/70 p-panel-sm">
+          <div className="flex flex-col items-center gap-4 rounded-panel border border-border-subtle bg-surface-sunken/70 p-3">
             <QrCode value={setupState.otpauthUrl} />
 
             <div className="w-full text-center">
               <p className="mb-1.5 font-sans text-sm text-text-secondary">Or enter this setup key manually:</p>
-              <code className="block rounded-control border border-border-default bg-surface-100 px-3 py-2 font-mono text-sm font-ui tracking-widest text-text-primary tabular-nums select-all">
+              <code className="block rounded-panel-inset border border-border-default bg-surface-100 px-3 py-2 font-mono text-sm font-ui tracking-widest text-text-primary tabular-nums select-all">
                 {formattedSecret}
               </code>
             </div>

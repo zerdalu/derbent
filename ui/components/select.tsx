@@ -71,7 +71,7 @@ export function SelectContent({
         <BaseSelect.Popup
           className={cn(
             "flex max-h-(--available-height) max-w-(--available-width) min-w-(--anchor-width) flex-col overflow-hidden border border-border-default bg-surface-200 p-1 text-text-primary shadow-floating backdrop-blur-floating",
-            "origin-(--transform-origin) rounded-panel transition-popup duration-control ease-ui data-ending-style:duration-exit",
+            "origin-(--transform-origin) rounded-popup transition-popup duration-control ease-ui data-ending-style:duration-exit",
             "data-starting-style:scale-popup data-starting-style:opacity-0",
             "data-ending-style:scale-popup data-ending-style:opacity-0",
             className,

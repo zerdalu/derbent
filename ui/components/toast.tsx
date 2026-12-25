@@ -66,7 +66,7 @@ function ToastList(): ReactElement {
             key={toast.id}
             toast={toast}
             className={cn(
-              "group relative flex w-full items-start justify-between gap-3 border p-panel-sm shadow-floating backdrop-blur-floating",
+              "group relative flex w-full items-start justify-between gap-3 border p-3 shadow-floating backdrop-blur-floating",
               "rounded-panel transition-toast duration-toast ease-ui",
               "translate-x-0 translate-y-0",
               "data-swiping:translate-x-(--toast-swipe-movement-x) data-swiping:translate-y-(--toast-swipe-movement-y) data-swiping:transition-none data-swiping:select-none",
@@ -102,7 +102,7 @@ function ToastList(): ReactElement {
               aria-label="Dismiss notification"
               className={cn(
                 "inline-flex size-control-xs min-h-hit min-w-hit shrink-0 cursor-pointer items-center justify-center text-text-muted",
-                "rounded-control transition-control duration-control ease-ui active:scale-press-sm",
+                "rounded-panel-inset transition-control duration-control ease-ui active:scale-press-sm",
                 "hover:bg-surface-hover hover:text-text-primary",
                 "focus-ring-tight",
               )}

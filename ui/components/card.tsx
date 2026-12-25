@@ -19,7 +19,12 @@ export function Card({ className, ...props }: CardProps): ReactElement {
 export type CardHeaderProps = HTMLAttributes<HTMLDivElement>;
 
 export function CardHeader({ className, ...props }: CardHeaderProps): ReactElement {
-  return <div className={cn("flex flex-col gap-1 border-b border-border-subtle p-panel", className)} {...props} />;
+  return (
+    <div
+      className={cn("flex flex-col gap-1 rounded-t-panel-inner border-b border-border-subtle p-panel", className)}
+      {...props}
+    />
+  );
 }
 
 export type CardTitleProps = HTMLAttributes<HTMLHeadingElement>;

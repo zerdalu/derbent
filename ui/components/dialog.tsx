@@ -49,8 +49,8 @@ export function DialogContent({
           <BaseDialog.Close
             aria-label="Close dialog"
             className={cn(
-              "absolute top-3.5 right-3.5 inline-flex size-control-xs min-h-hit min-w-hit cursor-pointer items-center justify-center text-text-muted",
-              "rounded-control transition-control duration-control ease-ui active:scale-press-sm",
+              "absolute top-3 right-3 inline-flex size-control-xs min-h-hit min-w-hit cursor-pointer items-center justify-center text-text-muted",
+              "rounded-panel-inset transition-control duration-control ease-ui active:scale-press-sm",
               "hover:bg-surface-hover hover:text-text-primary",
               "focus-ring",
             )}
