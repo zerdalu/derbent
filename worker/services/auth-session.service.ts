@@ -45,6 +45,11 @@ export class AuthSessionService {
   }
 
   async createSessionForUser(user: UserRecord, ip: string, userAgent: string): Promise<string> {
+    const normalizedUa = userAgent.trim();
+    if (!normalizedUa) {
+      throw new AppError("Missing User-Agent header.", 400);
+    }
+
     let userMetadata: JsonObject = {};
     if (user.metadata) {
       try {
@@ -66,7 +71,7 @@ export class AuthSessionService {
       email: user.email,
       createdAt: Date.now(),
       ip,
-      userAgent,
+      userAgent: normalizedUa,
       tokenVersion: user.token_version,
       data: userMetadata,
     };
@@ -82,26 +87,31 @@ export class AuthSessionService {
     userAgent: string,
     method: string,
   ): Promise<LoginResult> {
+    const normalizedUa = userAgent.trim();
+    if (!normalizedUa) {
+      throw new AppError("Missing User-Agent header.", 400);
+    }
+
     if (user.two_factor_enabled === 1) {
       const token = crypto.randomUUID();
       await this.tokenRepo.saveTwoFactorLoginToken(token, {
         userId: user.id,
         appId,
         ip,
-        userAgent,
+        userAgent: normalizedUa,
         tokenVersion: user.token_version,
       });
       return { requires2FA: true, twoFactorToken: token };
     }
 
-    const sessionId = await this.createSessionForUser(user, ip, userAgent);
+    const sessionId = await this.createSessionForUser(user, ip, normalizedUa);
     const sessionRef = await hashSessionRef(sessionId);
     await this.auditLogRepo.log({
       action: "login_success",
       userId: user.id,
       email: user.email,
       ip,
-      userAgent,
+      userAgent: normalizedUa,
       details: appId ? { appId, sessionRef, method } : { sessionRef, method },
     });
     return { requires2FA: false, sessionId };
@@ -137,13 +147,14 @@ export class AuthSessionService {
       }
     }
 
-    if (currentUserAgent && session.userAgent !== currentUserAgent) {
+    const normalizedUa = currentUserAgent?.trim() ?? "";
+    if (!normalizedUa || session.userAgent !== normalizedUa) {
       await this.auditLogRepo.log({
         action: "security_alert_hijack",
         userId: session.userId,
         email: session.email,
         ip: currentIp,
-        userAgent: currentUserAgent,
+        userAgent: normalizedUa || undefined,
         details: { reason: "user_agent_mismatch", expected: session.userAgent },
       });
       throw new AppError("Session invalid (Client Mismatch)", 401);
@@ -204,8 +215,9 @@ export class AuthSessionService {
   }
 
   async logoutAll(userId: string, ip: string, userAgent: string): Promise<void> {
+    const user = await this.userRepo.findById(userId);
     const newVersion = await this.userRepo.incrementTokenVersion(userId);
-    await this.userTokenVersionRepo.setUserVersion(userId, newVersion);
+    await this.userTokenVersionRepo.syncUserVersion(userId, user?.is_locked ?? 1, newVersion);
     await this.auditLogRepo.log({ action: "logout_all_devices", userId, ip, userAgent });
   }
 }

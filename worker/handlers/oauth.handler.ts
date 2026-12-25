@@ -1,7 +1,15 @@
-import { TWO_FACTOR_CHALLENGE_COOKIE } from "@worker/handlers/auth-two-factor.handler";
+import { getActiveSession } from "@worker/handlers/http.utils";
 import { AppError } from "@worker/types/errors";
 import type { HonoEnv } from "@worker/types/hono-env";
-import { buildCookieOptions, buildHostCookieOptions, SESSION_COOKIE_NAME } from "@worker/utils/cookie";
+import {
+  buildCookieOptions,
+  buildHostCookieOptions,
+  GITHUB_OAUTH_STATE_COOKIE_BASE,
+  GOOGLE_OAUTH_STATE_COOKIE_BASE,
+  resolveHostCookieName,
+  SESSION_COOKIE_NAME,
+  TWO_FACTOR_CHALLENGE_COOKIE_BASE,
+} from "@worker/utils/cookie";
 import {
   computePkceChallenge,
   constantTimeEqual,
@@ -30,17 +38,14 @@ const OAuthStateSchema = v.object({
 
 type OAuthState = v.InferOutput<typeof OAuthStateSchema>;
 
-const OAuthCookiePayloadSchema = v.object({
-  nonce: v.string(),
-  codeVerifier: v.string(),
-});
-
-type OAuthCookiePayload = v.InferOutput<typeof OAuthCookiePayloadSchema>;
-
 const GitHubTokenResponseSchema = v.object({
   access_token: v.string(),
   token_type: v.optional(v.string()),
   scope: v.optional(v.string()),
+});
+
+const GitHubUserResponseSchema = v.object({
+  id: v.pipe(v.number(), v.integer(), v.minValue(1)),
 });
 
 const GitHubEmailsResponseSchema = v.array(
@@ -60,7 +65,7 @@ const GoogleTokenResponseSchema = v.object({
 });
 
 const GoogleOidcUserInfoSchema = v.object({
-  sub: v.string(),
+  sub: v.pipe(v.string(), v.minLength(1)),
   email: v.pipe(v.string(), v.email()),
   email_verified: v.boolean(),
   name: v.optional(v.string()),
@@ -98,21 +103,6 @@ function decodeOAuthState(c: Context<HonoEnv>, rawState: string | undefined): OA
   }
 }
 
-function decodeOAuthCookiePayload(rawCookie: string | undefined): OAuthCookiePayload | null {
-  if (!rawCookie) {
-    return null;
-  }
-
-  try {
-    const decodedJson = decodeBase64UrlUtf8(rawCookie);
-    const parsed: unknown = JSON.parse(decodedJson);
-    const result = v.safeParse(OAuthCookiePayloadSchema, parsed);
-    return result.success ? result.output : null;
-  } catch {
-    return null;
-  }
-}
-
 function resolveOAuthErrorCode(error: unknown, provider: "github" | "google"): string {
   if (error instanceof AppError) {
     if (error.status === 409) {
@@ -147,11 +137,35 @@ export class OAuthHandler {
       return c.redirect(`/login?${buildRedirectQuery(resolved.redirect, resolved.appId, "github_not_configured")}`);
     }
 
+    let linkUserId: string | null = null;
+    if (c.req.query("intent") === "link") {
+      const active = await getActiveSession(c);
+      if (!active) {
+        return c.redirect(`/login?${buildRedirectQuery(resolved.redirect, resolved.appId, "github_failed")}`);
+      }
+      linkUserId = active.session.userId;
+    }
+
+    const cookieToken = crypto.randomUUID();
     const nonce = crypto.randomUUID();
     const codeVerifier = generatePkceVerifier();
     const codeChallenge = await computePkceChallenge(codeVerifier);
-    const cookiePayload = encodeBase64UrlUtf8(JSON.stringify({ nonce, codeVerifier }));
-    setCookie(c, "github_oauth_state", cookiePayload, buildHostCookieOptions(config, 600));
+
+    await c.get("tokenRepo").saveOAuthStateToken(
+      "github",
+      cookieToken,
+      {
+        nonce,
+        codeVerifier,
+        appId: resolved.appId,
+        redirect: resolved.redirect,
+        linkUserId,
+      },
+      600,
+    );
+
+    const cookieName = resolveHostCookieName(GITHUB_OAUTH_STATE_COOKIE_BASE, config);
+    setCookie(c, cookieName, cookieToken, buildHostCookieOptions(config, 600));
 
     const state = encodeBase64UrlUtf8(JSON.stringify({ appId: resolved.appId, redirect: resolved.redirect, nonce }));
     const redirectUri = `${config.BASE_URL.replace(/\/+$/, "")}/auth/github/callback`;
@@ -174,11 +188,18 @@ export class OAuthHandler {
     const state = c.req.query("state");
     const { ip, userAgent } = getClientInfo(c);
 
-    const storedCookie = decodeOAuthCookiePayload(getCookie(c, "github_oauth_state"));
-    deleteCookie(c, "github_oauth_state", buildHostCookieOptions(config));
+    const cookieName = resolveHostCookieName(GITHUB_OAUTH_STATE_COOKIE_BASE, config);
+    const rawCookieToken = getCookie(c, cookieName)?.trim();
+    deleteCookie(c, cookieName, buildHostCookieOptions(config));
+
+    const storedState = rawCookieToken
+      ? await c.get("tokenRepo").consumeOAuthStateToken("github", rawCookieToken)
+      : null;
 
     const parsedState = decodeOAuthState(c, state);
-    const appId = parsedState.appId?.trim() || null;
+    const appId = storedState ? storedState.appId : parsedState.appId?.trim() || null;
+    const candidateRedirect = storedState ? storedState.redirect : parsedState.redirect;
+
     let allowedOrigins: readonly string[];
     if (appId !== null) {
       const targetApp = await appRepo.findById(appId);
@@ -186,7 +207,7 @@ export class OAuthHandler {
     } else {
       allowedOrigins = await resolveAllowedOriginsForApp(appRepo, null, config.APP_ENV, config.BASE_URL);
     }
-    const redirect = sanitizeRedirect(parsedState.redirect, allowedOrigins);
+    const redirect = sanitizeRedirect(candidateRedirect, allowedOrigins);
 
     if (!config.GITHUB_CLIENT_ID || !config.GITHUB_CLIENT_SECRET) {
       return c.redirect(`/login?${buildRedirectQuery(redirect, appId, "github_not_configured")}`);
@@ -197,11 +218,18 @@ export class OAuthHandler {
     }
 
     const isNonceValid =
-      Boolean(storedCookie && parsedState.nonce) &&
-      (await constantTimeEqual(storedCookie?.nonce ?? "", parsedState.nonce));
+      Boolean(storedState && parsedState.nonce) &&
+      (await constantTimeEqual(storedState?.nonce ?? "", parsedState.nonce));
 
-    if (!isNonceValid || !storedCookie) {
+    if (!isNonceValid || !storedState) {
       return c.redirect(`/login?${buildRedirectQuery(redirect, appId, "github_failed")}`);
+    }
+
+    if (storedState.linkUserId !== null) {
+      const active = await getActiveSession(c);
+      if (!active || active.session.userId !== storedState.linkUserId) {
+        return c.redirect(`/login?${buildRedirectQuery(redirect, appId, "github_failed")}`);
+      }
     }
 
     try {
@@ -214,7 +242,7 @@ export class OAuthHandler {
           client_secret: config.GITHUB_CLIENT_SECRET,
           code,
           redirect_uri: redirectUri,
-          code_verifier: storedCookie.codeVerifier,
+          code_verifier: storedState.codeVerifier,
         }),
         signal: AbortSignal.timeout(OAUTH_FETCH_TIMEOUT_MS),
       });
@@ -229,37 +257,61 @@ export class OAuthHandler {
         throw new AppError("GitHub token exchange failed", 401);
       }
 
-      const emailRes = await fetch("https://api.github.com/user/emails", {
-        headers: {
-          Authorization: `Bearer ${tokenResult.output.access_token}`,
-          "User-Agent": "Derbent-Auth",
-          Accept: "application/json",
-        },
-        signal: AbortSignal.timeout(OAUTH_FETCH_TIMEOUT_MS),
-      });
+      const githubHeaders = {
+        Authorization: `Bearer ${tokenResult.output.access_token}`,
+        "User-Agent": "Derbent-Auth",
+        Accept: "application/json",
+      };
 
+      const [userRes, emailRes] = await Promise.all([
+        fetch("https://api.github.com/user", {
+          headers: githubHeaders,
+          signal: AbortSignal.timeout(OAUTH_FETCH_TIMEOUT_MS),
+        }),
+        fetch("https://api.github.com/user/emails", {
+          headers: githubHeaders,
+          signal: AbortSignal.timeout(OAUTH_FETCH_TIMEOUT_MS),
+        }),
+      ]);
+
+      if (!userRes.ok) {
+        throw new AppError(`GitHub user lookup failed with status ${userRes.status}`, 502);
+      }
       if (!emailRes.ok) {
         throw new AppError(`GitHub email lookup failed with status ${emailRes.status}`, 502);
       }
 
-      const rawEmails: unknown = await emailRes.json();
+      const [rawUser, rawEmails]: [unknown, unknown] = await Promise.all([userRes.json(), emailRes.json()]);
+      const userResult = v.safeParse(GitHubUserResponseSchema, rawUser);
+      if (!userResult.success) {
+        throw new AppError("Failed to parse GitHub user response", 500);
+      }
+
       const emailsResult = v.safeParse(GitHubEmailsResponseSchema, rawEmails);
       if (!emailsResult.success) {
         throw new AppError("Failed to parse GitHub email response", 500);
       }
 
       const verifiedPrimary = emailsResult.output.find((entry) => entry.primary && entry.verified);
-      const verifiedSecondary = emailsResult.output.find((entry) => entry.verified);
-      const primaryEmail = verifiedPrimary?.email ?? verifiedSecondary?.email;
-
-      if (!primaryEmail) {
-        throw new AppError("No verified email found on GitHub account", 400);
+      if (!verifiedPrimary) {
+        throw new AppError("No verified primary email found on GitHub account", 400);
       }
 
-      const loginResult = await c.get("authService").loginWithOAuth(primaryEmail, "github", appId, ip, userAgent);
+      const loginResult = await c
+        .get("authService")
+        .loginWithOAuth(
+          verifiedPrimary.email,
+          "github",
+          String(userResult.output.id),
+          appId,
+          ip,
+          userAgent,
+          storedState.linkUserId,
+        );
 
       if (loginResult.requires2FA) {
-        setCookie(c, TWO_FACTOR_CHALLENGE_COOKIE, loginResult.twoFactorToken, buildHostCookieOptions(config, 300));
+        const challengeCookieName = resolveHostCookieName(TWO_FACTOR_CHALLENGE_COOKIE_BASE, config);
+        setCookie(c, challengeCookieName, loginResult.twoFactorToken, buildHostCookieOptions(config, 300));
         return c.redirect(`/2fa/verify?${buildRedirectQuery(redirect, appId)}`);
       }
 
@@ -290,11 +342,35 @@ export class OAuthHandler {
       return c.redirect(`/login?${buildRedirectQuery(resolved.redirect, resolved.appId, "google_not_configured")}`);
     }
 
+    let linkUserId: string | null = null;
+    if (c.req.query("intent") === "link") {
+      const active = await getActiveSession(c);
+      if (!active) {
+        return c.redirect(`/login?${buildRedirectQuery(resolved.redirect, resolved.appId, "google_failed")}`);
+      }
+      linkUserId = active.session.userId;
+    }
+
+    const cookieToken = crypto.randomUUID();
     const nonce = crypto.randomUUID();
     const codeVerifier = generatePkceVerifier();
     const codeChallenge = await computePkceChallenge(codeVerifier);
-    const cookiePayload = encodeBase64UrlUtf8(JSON.stringify({ nonce, codeVerifier }));
-    setCookie(c, "google_oauth_state", cookiePayload, buildHostCookieOptions(config, 600));
+
+    await c.get("tokenRepo").saveOAuthStateToken(
+      "google",
+      cookieToken,
+      {
+        nonce,
+        codeVerifier,
+        appId: resolved.appId,
+        redirect: resolved.redirect,
+        linkUserId,
+      },
+      600,
+    );
+
+    const cookieName = resolveHostCookieName(GOOGLE_OAUTH_STATE_COOKIE_BASE, config);
+    setCookie(c, cookieName, cookieToken, buildHostCookieOptions(config, 600));
 
     const state = encodeBase64UrlUtf8(JSON.stringify({ appId: resolved.appId, redirect: resolved.redirect, nonce }));
     const redirectUri = `${config.BASE_URL.replace(/\/+$/, "")}/auth/google/callback`;
@@ -318,11 +394,18 @@ export class OAuthHandler {
     const state = c.req.query("state");
     const { ip, userAgent } = getClientInfo(c);
 
-    const storedCookie = decodeOAuthCookiePayload(getCookie(c, "google_oauth_state"));
-    deleteCookie(c, "google_oauth_state", buildHostCookieOptions(config));
+    const cookieName = resolveHostCookieName(GOOGLE_OAUTH_STATE_COOKIE_BASE, config);
+    const rawCookieToken = getCookie(c, cookieName)?.trim();
+    deleteCookie(c, cookieName, buildHostCookieOptions(config));
+
+    const storedState = rawCookieToken
+      ? await c.get("tokenRepo").consumeOAuthStateToken("google", rawCookieToken)
+      : null;
 
     const parsedState = decodeOAuthState(c, state);
-    const appId = parsedState.appId?.trim() || null;
+    const appId = storedState ? storedState.appId : parsedState.appId?.trim() || null;
+    const candidateRedirect = storedState ? storedState.redirect : parsedState.redirect;
+
     let allowedOrigins: readonly string[];
     if (appId !== null) {
       const targetApp = await appRepo.findById(appId);
@@ -330,7 +413,7 @@ export class OAuthHandler {
     } else {
       allowedOrigins = await resolveAllowedOriginsForApp(appRepo, null, config.APP_ENV, config.BASE_URL);
     }
-    const redirect = sanitizeRedirect(parsedState.redirect, allowedOrigins);
+    const redirect = sanitizeRedirect(candidateRedirect, allowedOrigins);
 
     if (!config.GOOGLE_CLIENT_ID || !config.GOOGLE_CLIENT_SECRET) {
       return c.redirect(`/login?${buildRedirectQuery(redirect, appId, "google_not_configured")}`);
@@ -341,11 +424,18 @@ export class OAuthHandler {
     }
 
     const isNonceValid =
-      Boolean(storedCookie && parsedState.nonce) &&
-      (await constantTimeEqual(storedCookie?.nonce ?? "", parsedState.nonce));
+      Boolean(storedState && parsedState.nonce) &&
+      (await constantTimeEqual(storedState?.nonce ?? "", parsedState.nonce));
 
-    if (!isNonceValid || !storedCookie) {
+    if (!isNonceValid || !storedState) {
       return c.redirect(`/login?${buildRedirectQuery(redirect, appId, "google_failed")}`);
+    }
+
+    if (storedState.linkUserId !== null) {
+      const active = await getActiveSession(c);
+      if (!active || active.session.userId !== storedState.linkUserId) {
+        return c.redirect(`/login?${buildRedirectQuery(redirect, appId, "google_failed")}`);
+      }
     }
 
     try {
@@ -359,7 +449,7 @@ export class OAuthHandler {
           code,
           grant_type: "authorization_code",
           redirect_uri: redirectUri,
-          code_verifier: storedCookie.codeVerifier,
+          code_verifier: storedState.codeVerifier,
         }).toString(),
         signal: AbortSignal.timeout(OAUTH_FETCH_TIMEOUT_MS),
       });
@@ -395,10 +485,19 @@ export class OAuthHandler {
 
       const loginResult = await c
         .get("authService")
-        .loginWithOAuth(userResult.output.email, "google", appId, ip, userAgent);
+        .loginWithOAuth(
+          userResult.output.email,
+          "google",
+          userResult.output.sub,
+          appId,
+          ip,
+          userAgent,
+          storedState.linkUserId,
+        );
 
       if (loginResult.requires2FA) {
-        setCookie(c, TWO_FACTOR_CHALLENGE_COOKIE, loginResult.twoFactorToken, buildHostCookieOptions(config, 300));
+        const challengeCookieName = resolveHostCookieName(TWO_FACTOR_CHALLENGE_COOKIE_BASE, config);
+        setCookie(c, challengeCookieName, loginResult.twoFactorToken, buildHostCookieOptions(config, 300));
         return c.redirect(`/2fa/verify?${buildRedirectQuery(redirect, appId)}`);
       }
 

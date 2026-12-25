@@ -111,8 +111,9 @@ function stripControlAndWhitespace(input: string): string {
 }
 
 function hasUnsafeAttributeValue(attrName: string, rawValue: string): boolean {
-  // Disallow character entity references in all non-label SVG attributes to prevent entity-encoded url()/scheme smuggling
-  if (attrName !== "aria-label" && rawValue.includes("&")) {
+  // Disallow character entity references and CSS backslash escapes in non-label SVG attributes
+  // to prevent entity-encoded or CSS-escaped url()/scheme smuggling
+  if (attrName !== "aria-label" && (rawValue.includes("&") || rawValue.includes("\\"))) {
     return true;
   }
 

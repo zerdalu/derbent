@@ -116,12 +116,64 @@ export function scrubSearchParam(paramName: string): void {
   notifyListeners();
 }
 
+export function extractUrlToken(search: string, paramName = "token"): string {
+  if (typeof window !== "undefined") {
+    const rawHash = window.location.hash.startsWith("#") ? window.location.hash.slice(1) : window.location.hash;
+    if (rawHash) {
+      const hashToken = new URLSearchParams(rawHash).get(paramName)?.trim();
+      if (hashToken) {
+        return hashToken;
+      }
+    }
+  }
+
+  return new URLSearchParams(search).get(paramName)?.trim() ?? "";
+}
+
+export function scrubUrlToken(paramName = "token"): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+
+  const currentParams = new URLSearchParams(window.location.search);
+  const hadSearchToken = currentParams.has(paramName);
+  if (hadSearchToken) {
+    currentParams.delete(paramName);
+  }
+
+  const rawHash = window.location.hash.startsWith("#") ? window.location.hash.slice(1) : window.location.hash;
+  const hashParams = new URLSearchParams(rawHash);
+  const hadHashToken = hashParams.has(paramName);
+  if (hadHashToken) {
+    hashParams.delete(paramName);
+  }
+
+  if (!hadSearchToken && !hadHashToken) {
+    return;
+  }
+
+  const nextSearch = currentParams.toString();
+  const normalizedSearch = nextSearch ? `?${nextSearch}` : "";
+  const nextHash = hashParams.toString();
+  const normalizedHash = nextHash ? `#${nextHash}` : "";
+  const pathname = window.location.pathname || "/";
+  const nextUrl = `${pathname}${normalizedSearch}${normalizedHash}`;
+
+  window.history.replaceState(null, "", nextUrl);
+  cachedHref = `${pathname}${normalizedSearch}`;
+  cachedSnapshot = {
+    pathname,
+    search: normalizedSearch,
+  };
+  notifyListeners();
+}
+
 export function navigate(to: string, options: NavigateOptions = {}): void {
   if (typeof window === "undefined") {
     return;
   }
 
-  if (to.startsWith("http://") || to.startsWith("https://")) {
+  if (/^https?:\/\//i.test(to)) {
     if (options.replace) {
       window.location.replace(to);
     } else {

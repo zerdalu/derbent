@@ -8,10 +8,14 @@ import type { ApiResponse } from "@shared/types/api-response";
 import { getActiveSession, validationError } from "@worker/handlers/http.utils";
 import { AppError } from "@worker/types/errors";
 import type { HonoEnv } from "@worker/types/hono-env";
-import { buildCookieOptions, SESSION_COOKIE_NAME } from "@worker/utils/cookie";
-import { getClientInfo, handleApiError, readJsonBody } from "@worker/utils/runtime";
+import {
+  clearCurrentSessions,
+  clearSessionCookies,
+  getClientInfo,
+  handleApiError,
+  readJsonBody,
+} from "@worker/utils/runtime";
 import type { Context } from "hono";
-import { deleteCookie } from "hono/cookie";
 import * as v from "valibot";
 
 export class AuthPasswordHandler {
@@ -89,15 +93,8 @@ export class AuthPasswordHandler {
         userAgent,
       );
 
-      try {
-        await authService.logout(active.sessionId);
-      } catch (error: unknown) {
-        if (error instanceof Error) {
-          c.get("logger").debug(`Session cleanup after password change skipped: ${error.message}`);
-        }
-      }
-
-      deleteCookie(c, SESSION_COOKIE_NAME, buildCookieOptions(c.get("config")));
+      await clearCurrentSessions(c);
+      clearSessionCookies(c, c.get("config"));
 
       const response: ApiResponse<SuccessMessageData> = {
         success: true,

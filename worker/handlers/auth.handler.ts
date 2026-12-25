@@ -8,15 +8,20 @@ import {
   type LoginResultData,
   type PublicSessionSummary,
   type RedirectResultData,
-  type SuccessMessageData,
+  type VerifyEmailResultData,
 } from "@shared/schemas/auth";
 import type { ApiResponse } from "@shared/types/api-response";
-import { TWO_FACTOR_CHALLENGE_COOKIE } from "@worker/handlers/auth-two-factor.handler";
 import { getActiveSession, validationError } from "@worker/handlers/http.utils";
 import { isConfigFlagEnabled } from "@worker/middleware/config.middleware";
-import { AppError } from "@worker/types/errors";
 import type { HonoEnv } from "@worker/types/hono-env";
-import { buildCookieOptions, buildHostCookieOptions, SESSION_COOKIE_NAME } from "@worker/utils/cookie";
+import {
+  buildCookieOptions,
+  buildHostCookieOptions,
+  REG_VERIFY_NONCE_COOKIE_BASE,
+  resolveHostCookieName,
+  SESSION_COOKIE_NAME,
+  TWO_FACTOR_CHALLENGE_COOKIE_BASE,
+} from "@worker/utils/cookie";
 import {
   clearCurrentSessions,
   getClientInfo,
@@ -25,7 +30,7 @@ import {
   resolveTargetApp,
 } from "@worker/utils/runtime";
 import type { Context } from "hono";
-import { setCookie } from "hono/cookie";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import * as v from "valibot";
 
 export class AuthHandler {
@@ -126,61 +131,40 @@ export class AuthHandler {
       const authService = c.get("authService");
       const { ip, userAgent } = getClientInfo(c);
 
-      try {
-        const loginResult = await authService.login(
-          result.output.email,
-          result.output.password,
-          resolved.appId,
-          ip,
-          userAgent,
-        );
+      const loginResult = await authService.login(
+        result.output.email,
+        result.output.password,
+        resolved.appId,
+        ip,
+        userAgent,
+      );
 
-        if (loginResult.requires2FA) {
-          setCookie(c, TWO_FACTOR_CHALLENGE_COOKIE, loginResult.twoFactorToken, buildHostCookieOptions(config, 300));
-          const response: ApiResponse<LoginResultData> = {
-            success: true,
-            data: {
-              status: "requires_2fa",
-              appId: resolved.appId,
-              redirect: resolved.redirect,
-            },
-          };
-          return c.json(response, 200);
-        }
-
-        await clearCurrentSessions(c);
-        const cookieOpts = buildCookieOptions(config, 86400);
-        setCookie(c, SESSION_COOKIE_NAME, loginResult.sessionId, cookieOpts);
-
+      if (loginResult.requires2FA) {
+        const challengeCookieName = resolveHostCookieName(TWO_FACTOR_CHALLENGE_COOKIE_BASE, config);
+        setCookie(c, challengeCookieName, loginResult.twoFactorToken, buildHostCookieOptions(config, 300));
         const response: ApiResponse<LoginResultData> = {
           success: true,
           data: {
-            status: "authenticated",
+            status: "requires_2fa",
+            appId: resolved.appId,
             redirect: resolved.redirect,
           },
         };
         return c.json(response, 200);
-      } catch (error: unknown) {
-        if (error instanceof AppError && error.code === "EMAIL_NOT_VERIFIED") {
-          await authService.requestNewVerification(
-            result.output.email,
-            resolved.appId,
-            resolved.redirect,
-            ip,
-            userAgent,
-          );
-          const response: ApiResponse<LoginResultData> = {
-            success: true,
-            data: {
-              status: "verification_required",
-              appId: resolved.appId,
-              redirect: resolved.redirect,
-            },
-          };
-          return c.json(response, 200);
-        }
-        throw error;
       }
+
+      await clearCurrentSessions(c);
+      const cookieOpts = buildCookieOptions(config, 86400);
+      setCookie(c, SESSION_COOKIE_NAME, loginResult.sessionId, cookieOpts);
+
+      const response: ApiResponse<LoginResultData> = {
+        success: true,
+        data: {
+          status: "authenticated",
+          redirect: resolved.redirect,
+        },
+      };
+      return c.json(response, 200);
     } catch (error: unknown) {
       return handleApiError(c, error);
     }
@@ -194,18 +178,24 @@ export class AuthHandler {
         return validationError(c, result.issues[0]?.message ?? "Invalid registration details.");
       }
 
+      const config = c.get("config");
       const resolved = await resolveTargetApp(
         c.get("appRepo"),
-        c.get("config"),
+        config,
         result.output.appId,
         result.output.redirect,
         true,
       );
       const { ip, userAgent } = getClientInfo(c);
 
-      await c
+      const registerResult = await c
         .get("authService")
         .register(result.output.email, result.output.password, resolved.appId, resolved.redirect, ip, userAgent);
+
+      if (registerResult.browserNonce) {
+        const nonceCookieName = resolveHostCookieName(REG_VERIFY_NONCE_COOKIE_BASE, config);
+        setCookie(c, nonceCookieName, registerResult.browserNonce, buildHostCookieOptions(config, 900));
+      }
 
       const response: ApiResponse<RedirectResultData> = {
         success: true,
@@ -225,12 +215,34 @@ export class AuthHandler {
         return validationError(c, result.issues[0]?.message ?? "Verification token is required.");
       }
 
+      const config = c.get("config");
+      const nonceCookieName = resolveHostCookieName(REG_VERIFY_NONCE_COOKIE_BASE, config);
+      const browserNonce = getCookie(c, nonceCookieName)?.trim();
       const { ip, userAgent } = getClientInfo(c);
-      await c.get("authService").verifyEmailToken(result.output.token, ip, userAgent);
 
-      const response: ApiResponse<SuccessMessageData> = {
+      const verifyResult = await c
+        .get("authService")
+        .verifyEmailToken(result.output.token, browserNonce, result.output.password, ip, userAgent);
+
+      if (verifyResult.status === "password_required") {
+        const response: ApiResponse<VerifyEmailResultData> = {
+          success: true,
+          data: {
+            status: "password_required",
+            message: "For your security, please set your password to complete email verification.",
+          },
+        };
+        return c.json(response, 200);
+      }
+
+      deleteCookie(c, nonceCookieName, buildHostCookieOptions(config));
+
+      const response: ApiResponse<VerifyEmailResultData> = {
         success: true,
-        data: { message: "Email verified successfully. You can now sign in." },
+        data: {
+          status: "verified",
+          message: "Email verified successfully. You can now sign in.",
+        },
       };
       return c.json(response, 200);
     } catch (error: unknown) {

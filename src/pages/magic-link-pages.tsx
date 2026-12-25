@@ -1,11 +1,21 @@
 import { AuthAlert, AuthShell } from "@/components/auth-shell";
 import { apiPost } from "@/utils/api-client";
-import { buildAuthPath, navigate, scrubSearchParam, useRouterLocation } from "@/utils/router";
+import { buildAuthPath, extractUrlToken, navigate, scrubUrlToken, useRouterLocation } from "@/utils/router";
 import { MagicWandIcon, SignInIcon } from "@phosphor-icons/react";
-import { LoginResultDataSchema, MagicLinkRequestInputSchema, SuccessMessageDataSchema } from "@shared/schemas/auth";
+import {
+  LoginResultDataSchema,
+  MagicLinkPreviewDataSchema,
+  MagicLinkRequestInputSchema,
+  SuccessMessageDataSchema,
+} from "@shared/schemas/auth";
 import { Button, ButtonVariants, Field, FieldLabel, Input } from "@ui/index";
 import { useEffect, useState, type MouseEvent, type ReactElement, type SubmitEvent } from "react";
 import * as v from "valibot";
+
+type MagicLinkPreviewState =
+  | { readonly kind: "idle" }
+  | { readonly kind: "loaded"; readonly maskedEmail: string }
+  | { readonly kind: "error"; readonly message: string };
 
 export function MagicLinkPage(): ReactElement {
   const location = useRouterLocation();
@@ -123,14 +133,35 @@ export function VerifyMagicLinkPage(): ReactElement {
   const redirect = params.get("redirect") || "/";
   const loginPath = buildAuthPath("/login", appId, redirect);
 
-  const [capturedToken] = useState<string>(() => params.get("token")?.trim() || "");
+  const [capturedToken] = useState<string>(() => extractUrlToken(location.search, "token"));
+  const [previewState, setPreviewState] = useState<MagicLinkPreviewState>({ kind: "idle" });
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Scrub the one-time token from the browser URL bar and session history
+  // Scrub the one-time token from the browser URL bar and session history, and preview target account
   useEffect(() => {
-    scrubSearchParam("token");
-  }, []);
+    scrubUrlToken("token");
+    if (!capturedToken) {
+      return;
+    }
+
+    let cancelled = false;
+    const loadPreview = async (): Promise<void> => {
+      const res = await apiPost("/api/auth/magic-link/preview", { token: capturedToken }, MagicLinkPreviewDataSchema);
+      if (cancelled) {
+        return;
+      }
+      if (!res.ok) {
+        setPreviewState({ kind: "error", message: res.message });
+        return;
+      }
+      setPreviewState({ kind: "loaded", maskedEmail: res.data.maskedEmail });
+    };
+    void loadPreview();
+    return () => {
+      cancelled = true;
+    };
+  }, [capturedToken]);
 
   const handleConfirm = async (): Promise<void> => {
     if (!capturedToken) {
@@ -171,13 +202,20 @@ export function VerifyMagicLinkPage(): ReactElement {
   };
 
   const isMissingToken = capturedToken.length === 0;
+  const activeError = error ?? (previewState.kind === "error" ? previewState.message : null);
+  const canConfirm = !isMissingToken && previewState.kind !== "error";
 
   return (
     <AuthShell title="Magic link sign in" subtitle="Confirm to complete your one-time sign-in.">
       {isMissingToken ? <AuthAlert tone="danger">No magic link token was provided.</AuthAlert> : null}
-      {error ? <AuthAlert tone="danger">{error}</AuthAlert> : null}
+      {previewState.kind === "loaded" ? (
+        <AuthAlert tone="info">
+          Signing in as <span className="font-mono font-ui">{previewState.maskedEmail}</span>
+        </AuthAlert>
+      ) : null}
+      {activeError ? <AuthAlert tone="danger">{activeError}</AuthAlert> : null}
 
-      {!isMissingToken ? (
+      {canConfirm ? (
         <Button
           type="button"
           variant={ButtonVariants.Primary}

@@ -8,6 +8,8 @@ import { AppError } from "@worker/types/errors";
 import type { UserRecord } from "@worker/types/models";
 import { hashPassword, verifyPassword } from "@worker/utils/crypto";
 
+const MAX_PASSWORD_CHANGE_ATTEMPTS = 5;
+
 export class AuthPasswordService {
   private readonly userRepo: UserRepository;
   private readonly tokenRepo: TokenRepository;
@@ -150,8 +152,23 @@ export class AuthPasswordService {
       throw new AppError("User not found.", 404);
     }
 
+    if (user.is_locked === 1) {
+      throw new AppError("This account has been locked. Please contact support.", 403);
+    }
+
     if (user.phash.startsWith("OAUTH:")) {
       throw new AppError("Password cannot be changed for OAuth accounts.", 400);
+    }
+
+    const priorAttempts = await this.tokenRepo.getPasswordChangeAttempts(userId);
+    if (priorAttempts >= MAX_PASSWORD_CHANGE_ATTEMPTS) {
+      throw new AppError("Too many failed password attempts. Please sign in again.", 429);
+    }
+
+    // Atomically reserve attempt prior to PBKDF2 to prevent concurrent burst bypass
+    const attempts = await this.tokenRepo.incrementPasswordChangeAttempts(userId, 900);
+    if (attempts > MAX_PASSWORD_CHANGE_ATTEMPTS) {
+      throw new AppError("Too many failed password attempts. Please sign in again.", 429);
     }
 
     const isPasswordVerified = await this.verifyPasswordSafe(currentPassword, user);
@@ -162,14 +179,20 @@ export class AuthPasswordService {
         email: user.email,
         ip,
         userAgent,
-        details: { reason: "invalid_current_password" },
+        details: { reason: "invalid_current_password", attempts },
       });
+      if (attempts >= MAX_PASSWORD_CHANGE_ATTEMPTS) {
+        const newVersion = await this.userRepo.incrementTokenVersion(userId);
+        await this.userTokenVersionRepo.syncUserVersion(userId, user.is_locked, newVersion);
+        throw new AppError("Too many failed password attempts. Please sign in again.", 429);
+      }
       throw new AppError("Incorrect current password.", 400);
     }
 
+    await this.tokenRepo.clearPasswordChangeAttempts(userId);
     const phash = await hashPassword(newPassword, this.hashIterations);
     const newVersion = await this.userRepo.updatePassword(userId, phash);
-    await this.userTokenVersionRepo.setUserVersion(userId, newVersion);
+    await this.userTokenVersionRepo.syncUserVersion(userId, user.is_locked, newVersion);
 
     await this.auditLogRepo.log({
       action: "password_changed",

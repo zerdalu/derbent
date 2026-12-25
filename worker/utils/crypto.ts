@@ -7,6 +7,7 @@ const EncryptedPayloadSchema = v.object({
   data: v.string(),
 });
 
+const MIN_PBKDF2_ITERATIONS = 100000;
 const MAX_WORKERS_PBKDF2_ITERATIONS = 100000;
 const HKDF_SALT = new TextEncoder().encode("derbent:hkdf-salt:v2");
 
@@ -20,6 +21,7 @@ const TOTP_SECRET_KEY_PURPOSE_V2 = "derbent:totp-secret:v2";
 
 const ENCRYPTED_SECRET_PREFIX_V1 = "enc:v1:";
 const ENCRYPTED_SECRET_PREFIX_V2 = "enc:v2:";
+const ENCRYPTED_SECRET_PREFIX_V3 = "enc:v3:";
 
 /**
  * Compares two strings in constant time to prevent timing side-channel attacks.
@@ -80,7 +82,10 @@ export async function computePkceChallenge(verifier: string): Promise<string> {
 }
 
 export async function hashPassword(password: string, iterations: number): Promise<string> {
-  const effectiveIterations = Math.min(Math.max(Math.trunc(iterations), 10000), MAX_WORKERS_PBKDF2_ITERATIONS);
+  const effectiveIterations = Math.min(
+    Math.max(Math.trunc(iterations), MIN_PBKDF2_ITERATIONS),
+    MAX_WORKERS_PBKDF2_ITERATIONS,
+  );
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const keyMaterial = await crypto.subtle.importKey(
     "raw",
@@ -237,6 +242,7 @@ async function encryptAesGcmV2Json(
   secretKeyRing: string | undefined,
   purpose: string,
   includeVersionField = false,
+  aad?: string,
 ): Promise<string> {
   const primaryKey = parseKeyRing(secretKeyRing)[0];
   if (!primaryKey) {
@@ -246,7 +252,11 @@ async function encryptAesGcmV2Json(
   const key = await getHkdfAesKey(primaryKey, purpose);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const encodedText = new TextEncoder().encode(plainText);
-  const cipherBuffer = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, encodedText);
+  const algorithm =
+    aad !== undefined
+      ? { name: "AES-GCM", iv, additionalData: new TextEncoder().encode(aad) }
+      : { name: "AES-GCM", iv };
+  const cipherBuffer = await crypto.subtle.encrypt(algorithm, key, encodedText);
 
   if (includeVersionField) {
     return JSON.stringify({
@@ -267,6 +277,7 @@ async function decryptAesGcmJsonWithKeyRing(
   secretKeyRing: string | undefined,
   purpose: string,
   mode: "hkdf" | "legacy-sha256" | "auto-json-version",
+  aad?: string,
 ): Promise<string> {
   const keys = parseKeyRing(secretKeyRing);
   if (keys.length === 0) {
@@ -288,6 +299,10 @@ async function decryptAesGcmJsonWithKeyRing(
   const iv = base64ToBuffer(parsed.output.iv);
   const cipherData = base64ToBuffer(parsed.output.data);
   const useHkdf = mode === "hkdf" || (mode === "auto-json-version" && parsed.output.v === 2);
+  const algorithm =
+    aad !== undefined
+      ? { name: "AES-GCM", iv, additionalData: new TextEncoder().encode(aad) }
+      : { name: "AES-GCM", iv };
 
   let lastError: unknown = null;
   for (const candidateSecret of keys) {
@@ -295,7 +310,7 @@ async function decryptAesGcmJsonWithKeyRing(
       const key = useHkdf
         ? await getHkdfAesKey(candidateSecret, purpose)
         : await getLegacySha256AesKey(candidateSecret, purpose);
-      const decryptedBuffer = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, cipherData);
+      const decryptedBuffer = await crypto.subtle.decrypt(algorithm, key, cipherData);
       return new TextDecoder().decode(decryptedBuffer);
     } catch (error: unknown) {
       lastError = error;
@@ -328,12 +343,21 @@ export async function decryptKV(encryptedJson: string, secretKey: string): Promi
   return decryptAesGcmJsonWithKeyRing(encryptedJson, secretKey, KV_CONFIG_KEY_PURPOSE_V1, "legacy-sha256");
 }
 
-export async function encryptSecret(plainText: string, secretKey: string): Promise<string> {
-  const encryptedJson = await encryptAesGcmV2Json(plainText, secretKey, DB_SECRET_KEY_PURPOSE_V2);
-  return `${ENCRYPTED_SECRET_PREFIX_V2}${encryptedJson}`;
+export async function encryptSecret(plainText: string, secretKey: string, settingKey?: string): Promise<string> {
+  const aad = settingKey ? `setting:${settingKey}` : undefined;
+  const encryptedJson = await encryptAesGcmV2Json(plainText, secretKey, DB_SECRET_KEY_PURPOSE_V2, false, aad);
+  const prefix = aad !== undefined ? ENCRYPTED_SECRET_PREFIX_V3 : ENCRYPTED_SECRET_PREFIX_V2;
+  return `${prefix}${encryptedJson}`;
 }
 
-export async function decryptSecret(storedValue: string, secretKey: string): Promise<string> {
+export async function decryptSecret(storedValue: string, secretKey: string, settingKey?: string): Promise<string> {
+  if (storedValue.startsWith(ENCRYPTED_SECRET_PREFIX_V3)) {
+    if (!settingKey) {
+      throw new Error("Missing setting key AAD required for v3 secret decryption");
+    }
+    const payload = storedValue.slice(ENCRYPTED_SECRET_PREFIX_V3.length);
+    return decryptAesGcmJsonWithKeyRing(payload, secretKey, DB_SECRET_KEY_PURPOSE_V2, "hkdf", `setting:${settingKey}`);
+  }
   if (storedValue.startsWith(ENCRYPTED_SECRET_PREFIX_V2)) {
     const payload = storedValue.slice(ENCRYPTED_SECRET_PREFIX_V2.length);
     return decryptAesGcmJsonWithKeyRing(payload, secretKey, DB_SECRET_KEY_PURPOSE_V2, "hkdf");
@@ -342,15 +366,24 @@ export async function decryptSecret(storedValue: string, secretKey: string): Pro
     const payload = storedValue.slice(ENCRYPTED_SECRET_PREFIX_V1.length);
     return decryptAesGcmJsonWithKeyRing(payload, secretKey, DB_SECRET_KEY_PURPOSE_V1, "legacy-sha256");
   }
-  return storedValue;
+  throw new Error("Refusing to read unencrypted secret payload");
 }
 
-export async function encryptTotpSecret(plainText: string, secretKey?: string): Promise<string> {
-  const encryptedJson = await encryptAesGcmV2Json(plainText, secretKey, TOTP_SECRET_KEY_PURPOSE_V2);
-  return `${ENCRYPTED_SECRET_PREFIX_V2}${encryptedJson}`;
+export async function encryptTotpSecret(plainText: string, secretKey?: string, userId?: string): Promise<string> {
+  const aad = userId ? `totp:${userId}` : undefined;
+  const encryptedJson = await encryptAesGcmV2Json(plainText, secretKey, TOTP_SECRET_KEY_PURPOSE_V2, false, aad);
+  const prefix = aad !== undefined ? ENCRYPTED_SECRET_PREFIX_V3 : ENCRYPTED_SECRET_PREFIX_V2;
+  return `${prefix}${encryptedJson}`;
 }
 
-export async function decryptTotpSecret(storedValue: string, secretKey?: string): Promise<string> {
+export async function decryptTotpSecret(storedValue: string, secretKey?: string, userId?: string): Promise<string> {
+  if (storedValue.startsWith(ENCRYPTED_SECRET_PREFIX_V3)) {
+    if (!userId) {
+      throw new Error("Missing user ID AAD required for v3 TOTP decryption");
+    }
+    const payload = storedValue.slice(ENCRYPTED_SECRET_PREFIX_V3.length);
+    return decryptAesGcmJsonWithKeyRing(payload, secretKey, TOTP_SECRET_KEY_PURPOSE_V2, "hkdf", `totp:${userId}`);
+  }
   if (storedValue.startsWith(ENCRYPTED_SECRET_PREFIX_V2)) {
     const payload = storedValue.slice(ENCRYPTED_SECRET_PREFIX_V2.length);
     return decryptAesGcmJsonWithKeyRing(payload, secretKey, TOTP_SECRET_KEY_PURPOSE_V2, "hkdf");
@@ -359,5 +392,5 @@ export async function decryptTotpSecret(storedValue: string, secretKey?: string)
     const payload = storedValue.slice(ENCRYPTED_SECRET_PREFIX_V1.length);
     return decryptAesGcmJsonWithKeyRing(payload, secretKey, TOTP_SECRET_KEY_PURPOSE_V1, "legacy-sha256");
   }
-  return storedValue;
+  throw new Error("Refusing to read unencrypted TOTP secret payload");
 }

@@ -4,13 +4,16 @@ import type { SessionRepository } from "@worker/repositories/session.repository"
 import type { TokenRepository } from "@worker/repositories/token.repository";
 import type { UserTokenVersionRepository } from "@worker/repositories/user-token-version.repository";
 import type { UserRepository } from "@worker/repositories/user.repository";
+import type { AuthPasswordService } from "@worker/services/auth-password.service";
 import type { AuthSessionService } from "@worker/services/auth-session.service";
 import { AppError } from "@worker/types/errors";
-import type { LoginSuccessResult } from "@worker/types/models";
+import type { LoginSuccessResult, TwoFactorMutationResult, UserRecord } from "@worker/types/models";
 import { decryptTotpSecret, encryptTotpSecret, hashSessionRef } from "@worker/utils/crypto";
 import { verifyTOTP } from "@worker/utils/totp";
 
 const MAX_2FA_TOKEN_ATTEMPTS = 5;
+const MAX_SESSION_AGE_MS = 86400 * 1000;
+const MAX_OAUTH_2FA_ENROLL_SESSION_AGE_MS = 15 * 60 * 1000;
 
 export class AuthTwoFactorService {
   private readonly userRepo: UserRepository;
@@ -19,6 +22,7 @@ export class AuthTwoFactorService {
   private readonly appRepo: AppRepository;
   private readonly auditLogRepo: AuditLogRepository;
   private readonly sessionService: AuthSessionService;
+  private readonly passwordService: AuthPasswordService;
   private readonly sessionRepo: SessionRepository | undefined;
   private readonly masterKey: string | undefined;
   private readonly globalAllowLogins: boolean;
@@ -30,6 +34,7 @@ export class AuthTwoFactorService {
     appRepo: AppRepository,
     auditLogRepo: AuditLogRepository,
     sessionService: AuthSessionService,
+    passwordService: AuthPasswordService,
     sessionRepo?: SessionRepository,
     masterKey?: string,
     globalAllowLogins = true,
@@ -40,26 +45,49 @@ export class AuthTwoFactorService {
     this.appRepo = appRepo;
     this.auditLogRepo = auditLogRepo;
     this.sessionService = sessionService;
+    this.passwordService = passwordService;
     this.sessionRepo = sessionRepo;
     this.masterKey = masterKey;
     this.globalAllowLogins = globalAllowLogins;
   }
 
-  private async rotateVersionKeepingCurrentSession(userId: string, activeSessionId?: string): Promise<void> {
-    if (!activeSessionId || !this.sessionRepo) {
-      return;
-    }
+  /**
+   * Increments token_version unconditionally to revoke all other sessions, and rotates
+   * the current session ID in KV so the elevated session receives a fresh identifier.
+   */
+  private async rotateVersionAndSession(user: UserRecord, activeSessionId?: string): Promise<TwoFactorMutationResult> {
+    const newVersion = await this.userRepo.incrementTokenVersion(user.id);
+    await this.userTokenVersionRepo.syncUserVersion(user.id, user.is_locked, newVersion);
 
-    const newVersion = await this.userRepo.incrementTokenVersion(userId);
-    await this.userTokenVersionRepo.setUserVersion(userId, newVersion);
+    if (!activeSessionId || !this.sessionRepo) {
+      return { rotatedSessionId: null, remainingSessionSeconds: 0 };
+    }
 
     const activeSession = await this.sessionRepo.get(activeSessionId);
-    if (activeSession && activeSession.userId === userId) {
-      await this.sessionRepo.create(activeSessionId, {
+    await this.sessionRepo.delete(activeSessionId);
+
+    if (!activeSession || activeSession.userId !== user.id) {
+      return { rotatedSessionId: null, remainingSessionSeconds: 0 };
+    }
+
+    const elapsedMs = Math.max(0, Date.now() - activeSession.createdAt);
+    const remainingMs = MAX_SESSION_AGE_MS - elapsedMs;
+    if (remainingMs <= 0) {
+      return { rotatedSessionId: null, remainingSessionSeconds: 0 };
+    }
+
+    const remainingSessionSeconds = Math.max(60, Math.ceil(remainingMs / 1000));
+    const rotatedSessionId = crypto.randomUUID();
+    await this.sessionRepo.create(
+      rotatedSessionId,
+      {
         ...activeSession,
         tokenVersion: newVersion,
-      });
-    }
+      },
+      remainingSessionSeconds,
+    );
+
+    return { rotatedSessionId, remainingSessionSeconds };
   }
 
   async verifyTwoFactorLogin(
@@ -69,6 +97,11 @@ export class AuthTwoFactorService {
     userAgent: string,
     expectedAppId?: string | null,
   ): Promise<LoginSuccessResult> {
+    const normalizedUa = userAgent.trim();
+    if (!normalizedUa) {
+      throw new AppError("Missing User-Agent header.", 400);
+    }
+
     const loginData = await this.tokenRepo.getTwoFactorLoginData(token);
     if (!loginData) {
       throw new AppError("Session expired. Please log in again.", 401);
@@ -83,13 +116,13 @@ export class AuthTwoFactorService {
       throw new AppError("Application context mismatch for two-factor verification.", 400);
     }
 
-    if (loginData.userAgent !== userAgent) {
+    if (loginData.userAgent !== normalizedUa) {
       await this.tokenRepo.deleteTwoFactorLoginToken(token);
       await this.auditLogRepo.log({
         action: "security_alert_hijack",
         userId: loginData.userId,
         ip,
-        userAgent,
+        userAgent: normalizedUa,
         details: { reason: "2fa_user_agent_mismatch", expected: loginData.userAgent },
       });
       throw new AppError("Session invalid (Client Mismatch)", 401);
@@ -124,7 +157,7 @@ export class AuthTwoFactorService {
         userId: user.id,
         email: user.email,
         ip,
-        userAgent,
+        userAgent: normalizedUa,
         details: loginData.appId ? { appId: loginData.appId, method: "2fa" } : { method: "2fa" },
       });
       throw new AppError("This account has been locked. Please contact support.", 403);
@@ -147,7 +180,7 @@ export class AuthTwoFactorService {
       throw new AppError("Too many failed verification attempts. Please try again in 5 minutes.", 429);
     }
 
-    const plainSecret = await decryptTotpSecret(user.two_factor_secret, this.masterKey);
+    const plainSecret = await decryptTotpSecret(user.two_factor_secret, this.masterKey, user.id);
     const isValid = await verifyTOTP(plainSecret, code);
     if (!isValid) {
       await this.auditLogRepo.log({
@@ -155,7 +188,7 @@ export class AuthTwoFactorService {
         userId: user.id,
         email: user.email,
         ip,
-        userAgent,
+        userAgent: normalizedUa,
         details: { attempts: effectiveAttempts },
       });
       if (effectiveAttempts >= MAX_2FA_TOKEN_ATTEMPTS) {
@@ -177,7 +210,7 @@ export class AuthTwoFactorService {
 
     await this.tokenRepo.clearTotpActionAttempts(user.id);
 
-    const sessionId = await this.sessionService.createSessionForUser(user, ip, userAgent);
+    const sessionId = await this.sessionService.createSessionForUser(user, ip, normalizedUa);
     const sessionRef = await hashSessionRef(sessionId);
 
     await this.auditLogRepo.log({
@@ -185,7 +218,7 @@ export class AuthTwoFactorService {
       userId: user.id,
       email: user.email,
       ip,
-      userAgent,
+      userAgent: normalizedUa,
       details: loginData.appId ? { appId: loginData.appId, sessionRef, method: "2fa" } : { sessionRef, method: "2fa" },
     });
 
@@ -195,10 +228,12 @@ export class AuthTwoFactorService {
   async enableTwoFactor(
     userId: string,
     code: string,
+    currentPassword?: string,
     ip?: string,
     userAgent?: string,
     activeSessionId?: string,
-  ): Promise<void> {
+    sessionCreatedAt?: number,
+  ): Promise<TwoFactorMutationResult> {
     const user = await this.userRepo.findById(userId);
     if (!user) {
       throw new AppError("Authentication required.", 401);
@@ -211,6 +246,15 @@ export class AuthTwoFactorService {
     if (user.two_factor_enabled === 1) {
       await this.tokenRepo.deleteTwoFactorSetupSecret(userId);
       throw new AppError("Two-Factor Authentication is already enabled.", 400);
+    }
+
+    const hasPassword = !user.phash.startsWith("OAUTH:");
+    if (hasPassword) {
+      if (!currentPassword) {
+        throw new AppError("Current password is required to enable two-factor authentication.", 400);
+      }
+    } else if (sessionCreatedAt === undefined || Date.now() - sessionCreatedAt > MAX_OAUTH_2FA_ENROLL_SESSION_AGE_MS) {
+      throw new AppError("Please sign in again before enabling two-factor authentication.", 401, "REAUTH_REQUIRED");
     }
 
     const secret = await this.tokenRepo.getTwoFactorSetupSecret(userId);
@@ -230,6 +274,25 @@ export class AuthTwoFactorService {
       throw new AppError("Too many failed verification attempts. Please try again in 5 minutes.", 429);
     }
 
+    if (hasPassword) {
+      const isPasswordValid = await this.passwordService.verifyPasswordSafe(currentPassword ?? "", user);
+      if (!isPasswordValid) {
+        await this.auditLogRepo.log({
+          action: "2fa_enable_failed",
+          userId,
+          email: user.email,
+          ip,
+          userAgent,
+          details: { reason: "invalid_current_password", attempts },
+        });
+        if (attempts >= MAX_2FA_TOKEN_ATTEMPTS) {
+          await this.tokenRepo.deleteTwoFactorSetupSecret(userId);
+          throw new AppError("Too many failed verification attempts. Setup session has been reset.", 429);
+        }
+        throw new AppError("Incorrect current password.", 400);
+      }
+    }
+
     const isValid = await verifyTOTP(secret, code);
     if (!isValid) {
       if (attempts >= MAX_2FA_TOKEN_ATTEMPTS) {
@@ -244,11 +307,11 @@ export class AuthTwoFactorService {
       throw new AppError("Code has already been used. Please wait for the next authenticator code.", 400);
     }
 
-    const storedSecret = await encryptTotpSecret(secret, this.masterKey);
+    const storedSecret = await encryptTotpSecret(secret, this.masterKey, userId);
     await this.tokenRepo.clearTotpActionAttempts(userId);
     await this.userRepo.enableTwoFactor(userId, storedSecret);
     await this.tokenRepo.deleteTwoFactorSetupSecret(userId);
-    await this.rotateVersionKeepingCurrentSession(userId, activeSessionId);
+    const rotation = await this.rotateVersionAndSession(user, activeSessionId);
 
     await this.auditLogRepo.log({
       action: "2fa_enabled",
@@ -257,6 +320,8 @@ export class AuthTwoFactorService {
       ip,
       userAgent,
     });
+
+    return rotation;
   }
 
   async disableTwoFactor(
@@ -265,7 +330,7 @@ export class AuthTwoFactorService {
     ip?: string,
     userAgent?: string,
     activeSessionId?: string,
-  ): Promise<void> {
+  ): Promise<TwoFactorMutationResult> {
     const user = await this.userRepo.findById(userId);
     if (!user || user.two_factor_enabled === 0 || !user.two_factor_secret) {
       throw new AppError("2FA is not enabled.", 400);
@@ -285,7 +350,7 @@ export class AuthTwoFactorService {
       throw new AppError("Too many failed verification attempts. Please try again in 5 minutes.", 429);
     }
 
-    const plainSecret = await decryptTotpSecret(user.two_factor_secret, this.masterKey);
+    const plainSecret = await decryptTotpSecret(user.two_factor_secret, this.masterKey, user.id);
     const isValid = await verifyTOTP(plainSecret, code);
     if (!isValid) {
       await this.auditLogRepo.log({
@@ -298,7 +363,7 @@ export class AuthTwoFactorService {
       });
       if (attempts >= MAX_2FA_TOKEN_ATTEMPTS) {
         const newVersion = await this.userRepo.incrementTokenVersion(userId);
-        await this.userTokenVersionRepo.setUserVersion(userId, newVersion);
+        await this.userTokenVersionRepo.syncUserVersion(userId, user.is_locked, newVersion);
         throw new AppError("Too many failed verification attempts. Please sign in again.", 429);
       }
       throw new AppError("Invalid code.", 400);
@@ -311,7 +376,7 @@ export class AuthTwoFactorService {
 
     await this.tokenRepo.clearTotpActionAttempts(userId);
     await this.userRepo.disableTwoFactor(userId);
-    await this.rotateVersionKeepingCurrentSession(userId, activeSessionId);
+    const rotation = await this.rotateVersionAndSession(user, activeSessionId);
 
     await this.auditLogRepo.log({
       action: "2fa_disabled",
@@ -320,6 +385,8 @@ export class AuthTwoFactorService {
       ip,
       userAgent,
     });
+
+    return rotation;
   }
 
   async getTwoFactorSetupSecret(userId: string): Promise<string | null> {

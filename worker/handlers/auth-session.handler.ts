@@ -3,10 +3,15 @@ import type { ApiResponse } from "@shared/types/api-response";
 import { getActiveSession, validationError } from "@worker/handlers/http.utils";
 import { AppError } from "@worker/types/errors";
 import type { HonoEnv } from "@worker/types/hono-env";
-import { buildCookieOptions, parseCookieHeaderAll, SESSION_COOKIE_NAME } from "@worker/utils/cookie";
-import { getClientInfo, handleApiError, readJsonBody, resolveTargetApp } from "@worker/utils/runtime";
+import { parseCookieHeaderAll, SESSION_COOKIE_NAME } from "@worker/utils/cookie";
+import {
+  clearSessionCookies,
+  getClientInfo,
+  handleApiError,
+  readJsonBody,
+  resolveTargetApp,
+} from "@worker/utils/runtime";
 import type { Context } from "hono";
-import { deleteCookie } from "hono/cookie";
 import * as v from "valibot";
 
 export class AuthSessionHandler {
@@ -21,7 +26,6 @@ export class AuthSessionHandler {
       const config = c.get("config");
       const resolved = await resolveTargetApp(c.get("appRepo"), config, result.output.appId, result.output.redirect);
       const authService = c.get("authService");
-      const cookieOptions = buildCookieOptions(config);
       const cookieHeader = c.req.header("Cookie") ?? "";
 
       for (const sessionId of parseCookieHeaderAll(cookieHeader, SESSION_COOKIE_NAME)) {
@@ -34,7 +38,7 @@ export class AuthSessionHandler {
         }
       }
 
-      deleteCookie(c, SESSION_COOKIE_NAME, cookieOptions);
+      clearSessionCookies(c, config);
 
       const response: ApiResponse<RedirectResultData> = {
         success: true,
@@ -77,7 +81,7 @@ export class AuthSessionHandler {
         }
       }
 
-      deleteCookie(c, SESSION_COOKIE_NAME, buildCookieOptions(config));
+      clearSessionCookies(c, config);
 
       const response: ApiResponse<RedirectResultData> = {
         success: true,

@@ -53,6 +53,15 @@ function isHttpOrHttpsUrl(raw: string): boolean {
   }
 }
 
+function isHttpsUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 function isValidCookieDomain(raw: string): boolean {
   const trimmed = raw.trim();
   if (trimmed === "") {
@@ -151,7 +160,7 @@ const AdminAppFieldsSchema = v.object({
   prod_url: v.pipe(
     v.string(),
     v.url("Production URL must be a valid URL."),
-    v.check(isHttpOrHttpsUrl, "Production URL must use http:// or https://."),
+    v.check(isHttpsUrl, "Production URL must use https://."),
   ),
   dev_url: v.pipe(
     v.string(),
@@ -213,8 +222,8 @@ export const AdminUpdateSettingsSchema = v.strictObject({
       v.pipe(
         v.string(),
         v.check(
-          (val) => isIntegerInRange(val, 10000, 100000),
-          "PBKDF2_ITERATIONS must be an integer between 10000 and 100000.",
+          (val) => isIntegerInRange(val, 100000, 100000),
+          "PBKDF2_ITERATIONS must be 100000 (the Cloudflare Workers Web Crypto maximum).",
         ),
       ),
     ),

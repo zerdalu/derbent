@@ -31,7 +31,7 @@ Worker RPC / Service Binding (WorkerEntrypoint)
 - `worker/` — Cloudflare Worker (`DerbentWorker extends WorkerEntrypoint`), Hono API handlers, services, repositories, and middleware
 - `src/` — React 19 SPA pages, History-API router, API client, QR generator, and theme state
 - `ui/` — Base UI + Tailwind CSS v4 design system primitives
-- `migrations/` — D1 SQL schema migration (`0001_init.sql`)
+- `migrations/` — D1 SQL schema migrations (`0001_init.sql`, `0002_oauth_identities.sql`)
 - `db/` — Database reset and seed SQL scripts (`reset.sql`, `seed-apps.sql`)
 
 ---
@@ -95,7 +95,7 @@ Notes:
 
 - **Key Rotation:** `DERBENT_ENCRYPTION_KEY` supports a comma-separated key ring (`newKey,previousKey`): new writes encrypt with the first key while reads try each key in order. Rotating `DERBENT_API_KEY` never invalidates encrypted TOTP or setting records.
 - **OAuth Callback URLs:** Configure GitHub and Google OAuth apps with `/auth/github/callback` and `/auth/google/callback` (e.g., `http://localhost:7777/auth/github/callback` locally and `https://derbent.zerdalu.com/auth/github/callback` in production).
-- **PBKDF2 Limit:** `PBKDF2_ITERATIONS` supports `10000` to `100000` (Cloudflare Workers Web Crypto cap).
+- **PBKDF2 Limit:** `PBKDF2_ITERATIONS` is pinned to `100000` (the Cloudflare Workers Web Crypto maximum).
 - **Dynamic Apps & Settings:** Applications are stored in the D1 `apps` table, cached in KV (`derbent_apps_cache`), and managed via `/api/admin/apps` (including `show_on_dashboard` to hide internal apps from `/`). Global `ALLOW_SIGNUPS` and `ALLOW_LOGINS` toggles and other dynamic settings require `USE_DYNAMIC_CONFIG=true`; `APP_ENV` is deploy-time only and cannot be changed at runtime.
 
 ### 4. Development & Verification
@@ -340,6 +340,7 @@ All JSON API endpoints return the `ApiResponse<T>` envelope:
 | `/api/auth/reset-password`              | `POST` | Complete password reset using token                                                    |
 | `/api/auth/change-password`             | `POST` | Change password for authenticated session                                              |
 | `/api/auth/magic-link/request`          | `POST` | Send one-time magic link email                                                         |
+| `/api/auth/magic-link/preview`          | `POST` | Preview masked target account email for a magic link token without consuming it        |
 | `/api/auth/magic-link/verify`           | `POST` | Sign in with one-time magic link token                                                 |
 | `/api/auth/2fa/setup`                   | `GET`  | Check 2FA status or generate setup secret & `otpauthUrl`                               |
 | `/api/auth/2fa/enable`                  | `POST` | Confirm TOTP code and enable 2FA                                                       |
@@ -380,8 +381,8 @@ In production, `/api/admin/*` is hidden from the public internet (`404 NOT_FOUND
 ## Security & Architecture
 
 - **No JWTs:** Opaque session tokens stored in Cloudflare KV under the `session:` namespace with strict session ID format validation and bounded cookie parsing.
-- **Scoped `HttpOnly` Cookies:** The `derbent_session` cookie uses `COOKIE_DOMAIN` for cross-subdomain SSO, while OAuth state/PKCE cookies and pre-2FA challenge cookies (`two_factor_challenge`) are `HttpOnly` and restricted to the Derbent host only (never exposed to JavaScript or URL history).
-- **Single Account & Anti-Enumeration:** Each email maps to a single global account across all connected apps; `/api/auth/register` returns uniform responses with upfront PBKDF2 hashing to prevent account enumeration, and OAuth verification atomically replaces unverified password registrations.
+- **Scoped `HttpOnly` Cookies:** The `derbent_session` cookie uses `COOKIE_DOMAIN` for cross-subdomain SSO, while OAuth state cookies, registration verification nonce cookies, and pre-2FA challenge cookies use the `__Host-` prefix in production (never exposed to JavaScript or sibling subdomains).
+- **Single Account & Anti-Enumeration:** Each email maps to a single global account across all connected apps; `/api/auth/register` keeps pending registrations out of `users` until verification, binds verification tokens to a same-browser `__Host-` nonce cookie (prompting for password setup on cross-device verification), and OAuth accounts bind to immutable provider subject IDs (`oauth_identities`) without silent email-only auto-linking into existing password accounts.
 - **Hashed, Version-Bound Tokens & Atomic Cooldowns:** Email verification, password reset, magic-link, and 2FA challenge tokens are stored as SHA-256 digests in D1, bound to `token_version`, and paired with atomic single-statement `ON CONFLICT` D1 email cooldowns.
 - **Separated Keys & HKDF At-Rest Encryption:** Admin API authentication (`DERBENT_API_KEY`) is isolated from data-at-rest encryption (`DERBENT_ENCRYPTION_KEY`), which derives domain-separated AES-256-GCM keys via Web Crypto HKDF-SHA256 and fails closed if missing.
 - **Hijack & Eventually Consistent Revocation Protection:** Sessions verify `User-Agent` consistency, cached application login availability, and KV-backed `token_version` revocation state (`user_ver:<userId>`), trading KV's ~60s eventual consistency window to keep `verifySession` completely off D1 in steady state.

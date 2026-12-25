@@ -10,6 +10,7 @@ import type {
 } from "@shared/schemas/admin";
 import type { AppRepository } from "@worker/repositories/app.repository";
 import type { AuditLogRepository } from "@worker/repositories/audit-log.repository";
+import type { OAuthIdentityRepository } from "@worker/repositories/oauth-identity.repository";
 import type { SettingsRepository } from "@worker/repositories/settings.repository";
 import type { TokenRepository } from "@worker/repositories/token.repository";
 import type { UserTokenVersionRepository } from "@worker/repositories/user-token-version.repository";
@@ -32,6 +33,7 @@ export class AdminService {
 
   constructor(
     userRepo: UserRepository,
+    oauthIdentityRepo: OAuthIdentityRepository,
     auditLogRepo: AuditLogRepository,
     userTokenVersionRepo: UserTokenVersionRepository,
     appRepo: AppRepository,
@@ -43,7 +45,14 @@ export class AdminService {
     this.auditLogRepo = auditLogRepo;
     this.appRepo = appRepo;
     this.settingsService = new AdminSettingsService(settingsRepo, auditLogRepo);
-    this.userService = new AdminUserService(userRepo, auditLogRepo, userTokenVersionRepo, tokenRepo, hashIterations);
+    this.userService = new AdminUserService(
+      userRepo,
+      oauthIdentityRepo,
+      auditLogRepo,
+      userTokenVersionRepo,
+      tokenRepo,
+      hashIterations,
+    );
   }
 
   getSettings(effectiveConfig: DerbentConfig, useDynamicConfig = true): Promise<AdminSettingsMap> {

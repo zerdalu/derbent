@@ -14,6 +14,15 @@ export interface UserRecord {
   readonly updated_at: string;
 }
 
+export interface OAuthIdentityRecord {
+  readonly provider: string;
+  readonly provider_user_id: string;
+  readonly user_id: string;
+  readonly email: string;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
 export interface AppRecord {
   readonly id: string;
   readonly name: string;
@@ -88,6 +97,17 @@ export interface LoginRequires2FAResult {
 }
 
 export type LoginResult = LoginSuccessResult | LoginRequires2FAResult;
+
+export interface RegisterResult {
+  readonly browserNonce: string | null;
+}
+
+export type VerifyEmailResult = { readonly status: "verified" } | { readonly status: "password_required" };
+
+export interface TwoFactorMutationResult {
+  readonly rotatedSessionId: string | null;
+  readonly remainingSessionSeconds: number;
+}
 
 export type EmailQueueMessage =
   | {

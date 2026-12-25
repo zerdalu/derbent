@@ -26,10 +26,19 @@ export function sanitizeRedirect(rawRedirect: unknown, allowedOrigins: readonly 
     return trimmed;
   }
 
-  // Absolute URL: must parse and match an allowed origin
+  // Absolute URL: require explicit http:// or https:// scheme, reject embedded credentials,
+  // validate origin against allowlist, and return the canonical serialized URL
+  if (!/^https?:\/\//i.test(trimmed)) {
+    return "/";
+  }
+
   try {
     const parsedUrl = new URL(trimmed);
     if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+      return "/";
+    }
+
+    if (parsedUrl.username || parsedUrl.password) {
       return "/";
     }
 
@@ -41,7 +50,7 @@ export function sanitizeRedirect(rawRedirect: unknown, allowedOrigins: readonly 
       }
     });
 
-    return isOriginAllowed ? trimmed : "/";
+    return isOriginAllowed ? parsedUrl.toString() : "/";
   } catch {
     return "/";
   }

@@ -7,6 +7,21 @@ import type { EmailService } from "@worker/services/email.service";
 import { AppError } from "@worker/types/errors";
 import type { LoginResult } from "@worker/types/models";
 
+function maskEmailAddress(email: string): string {
+  const atIndex = email.indexOf("@");
+  if (atIndex <= 0) {
+    return "***";
+  }
+
+  const localPart = email.slice(0, atIndex);
+  const domainPart = email.slice(atIndex + 1);
+  if (localPart.length <= 2) {
+    return `${localPart[0] ?? "*"}***@${domainPart}`;
+  }
+
+  return `${localPart[0] ?? "*"}***${localPart[localPart.length - 1] ?? "*"}@${domainPart}`;
+}
+
 export class AuthMagicLinkService {
   private readonly userRepo: UserRepository;
   private readonly tokenRepo: TokenRepository;
@@ -88,6 +103,24 @@ export class AuthMagicLinkService {
       ]);
       throw error;
     }
+  }
+
+  async previewMagicLink(token: string): Promise<{ readonly maskedEmail: string }> {
+    if (!this.globalAllowLogins) {
+      throw new AppError("Logins are currently disabled.", 403);
+    }
+
+    const tokenData = await this.tokenRepo.getMagicLinkTokenData(token);
+    if (!tokenData) {
+      throw new AppError("Magic link is invalid or has expired.", 400);
+    }
+
+    const user = await this.userRepo.findById(tokenData.userId);
+    if (!user || user.token_version !== tokenData.tokenVersion || user.is_locked === 1 || user.email_verified === 0) {
+      throw new AppError("Magic link is invalid or has expired.", 400);
+    }
+
+    return { maskedEmail: maskEmailAddress(user.email) };
   }
 
   async verifyMagicLink(

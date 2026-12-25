@@ -58,8 +58,8 @@ export async function generateHOTP(secret: string, counter: number): Promise<str
   const buffer = new ArrayBuffer(8);
   const view = new DataView(buffer);
 
-  // Enforce big-endian 64-bit counter layout required by HOTP
-  view.setUint32(4, counter, false);
+  // Enforce big-endian 64-bit counter layout required by RFC 4226 HOTP
+  view.setBigUint64(0, BigInt(Math.trunc(counter)), false);
 
   const key = await crypto.subtle.importKey("raw", decodedSecret, { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
 

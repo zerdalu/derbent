@@ -89,10 +89,28 @@ export const MagicLinkRequestInputSchema = v.object({
 });
 export type MagicLinkRequestInput = v.InferOutput<typeof MagicLinkRequestInputSchema>;
 
-export const VerifyEmailInputSchema = v.object({
-  token: v.pipe(v.string("Verification token is required."), v.minLength(1, "Verification token is required.")),
-});
+export const VerifyEmailInputSchema = v.pipe(
+  v.object({
+    token: v.pipe(v.string("Verification token is required."), v.minLength(1, "Verification token is required.")),
+    password: v.optional(PasswordSchema),
+    confirmPassword: v.optional(v.string()),
+  }),
+  v.check(
+    (input) => input.password === undefined || input.password === input.confirmPassword,
+    "Passwords do not match.",
+  ),
+);
 export type VerifyEmailInput = v.InferOutput<typeof VerifyEmailInputSchema>;
+
+export const MagicLinkPreviewInputSchema = v.object({
+  token: v.pipe(v.string("Magic link token is required."), v.minLength(1, "Magic link token is required.")),
+});
+export type MagicLinkPreviewInput = v.InferOutput<typeof MagicLinkPreviewInputSchema>;
+
+export const MagicLinkPreviewDataSchema = v.object({
+  maskedEmail: v.string(),
+});
+export type MagicLinkPreviewData = v.InferOutput<typeof MagicLinkPreviewDataSchema>;
 
 export const VerifyMagicLinkInputSchema = v.object({
   token: v.pipe(v.string("Magic link token is required."), v.minLength(1, "Magic link token is required.")),
@@ -112,6 +130,17 @@ export const TwoFactorCodeInputSchema = v.object({
   code: TotpCodeSchema,
 });
 export type TwoFactorCodeInput = v.InferOutput<typeof TwoFactorCodeInputSchema>;
+
+export const TwoFactorEnableInputSchema = v.object({
+  code: TotpCodeSchema,
+  currentPassword: v.optional(
+    v.pipe(
+      v.string("Current password must be a string."),
+      v.maxLength(128, "Password must not exceed 128 characters."),
+    ),
+  ),
+});
+export type TwoFactorEnableInput = v.InferOutput<typeof TwoFactorEnableInputSchema>;
 
 export const AppActionInputSchema = v.object({
   appId: AppIdFieldSchema,
@@ -203,15 +232,29 @@ export const SuccessMessageDataSchema = v.object({
 });
 export type SuccessMessageData = v.InferOutput<typeof SuccessMessageDataSchema>;
 
+export const VerifyEmailResultDataSchema = v.variant("status", [
+  v.object({
+    status: v.literal("verified"),
+    message: v.string(),
+  }),
+  v.object({
+    status: v.literal("password_required"),
+    message: v.string(),
+  }),
+]);
+export type VerifyEmailResultData = v.InferOutput<typeof VerifyEmailResultDataSchema>;
+
 export const TwoFactorSetupStateDataSchema = v.variant("enabled", [
   v.object({
     enabled: v.literal(true),
+    hasPassword: v.optional(v.boolean(), true),
   }),
   v.object({
     enabled: v.literal(false),
     secret: v.string(),
     otpauthUrl: v.string(),
     email: v.string(),
+    hasPassword: v.optional(v.boolean(), true),
   }),
 ]);
 export type TwoFactorSetupStateData = v.InferOutput<typeof TwoFactorSetupStateDataSchema>;

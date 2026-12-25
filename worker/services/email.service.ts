@@ -160,11 +160,12 @@ export class EmailService {
   }
 
   private async processVerificationEmail(to: string, token: string, appId?: string, redirect?: string): Promise<void> {
-    const qs = new URLSearchParams({ token });
+    const qs = new URLSearchParams();
     if (appId) qs.set("app_id", appId);
     if (redirect) qs.set("redirect", redirect);
+    const querySuffix = qs.toString() ? `?${qs.toString()}` : "";
 
-    const verificationUrl = `${this.baseUrl}/verify-email?${qs.toString()}`;
+    const verificationUrl = `${this.baseUrl}/verify-email${querySuffix}#token=${encodeURIComponent(token)}`;
     const safeUrl = escapeHtml(verificationUrl);
 
     await this.sendViaResend(
@@ -183,8 +184,7 @@ export class EmailService {
   }
 
   private async processPasswordResetEmail(to: string, token: string): Promise<void> {
-    const qs = new URLSearchParams({ token }).toString();
-    const resetUrl = `${this.baseUrl}/reset-password?${qs}`;
+    const resetUrl = `${this.baseUrl}/reset-password#token=${encodeURIComponent(token)}`;
     const safeUrl = escapeHtml(resetUrl);
 
     await this.sendViaResend(
@@ -209,11 +209,11 @@ export class EmailService {
     appId?: string,
     targetLabel?: string,
   ): Promise<void> {
-    const qs = new URLSearchParams({ token, redirect });
+    const qs = new URLSearchParams({ redirect });
     if (appId) {
       qs.set("app_id", appId);
     }
-    const magicLinkUrl = `${this.baseUrl}/verify-magic-link?${qs.toString()}`;
+    const magicLinkUrl = `${this.baseUrl}/verify-magic-link?${qs.toString()}#token=${encodeURIComponent(token)}`;
     const safeUrl = escapeHtml(magicLinkUrl);
     const label = escapeHtml(targetLabel?.trim() || this.appName);
 

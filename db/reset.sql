@@ -1,3 +1,4 @@
+DROP TABLE IF EXISTS oauth_identities;
 DROP TABLE IF EXISTS auth_counters;
 DROP TABLE IF EXISTS auth_tokens;
 DROP TABLE IF EXISTS settings;

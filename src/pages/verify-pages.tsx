@@ -1,10 +1,11 @@
 import { AuthAlert, AuthShell } from "@/components/auth-shell";
 import { apiPost } from "@/utils/api-client";
-import { buildAuthPath, navigate, scrubSearchParam, useRouterLocation } from "@/utils/router";
+import { buildAuthPath, extractUrlToken, navigate, scrubUrlToken, useRouterLocation } from "@/utils/router";
 import { CheckCircleIcon, EnvelopeSimpleIcon } from "@phosphor-icons/react";
-import { SuccessMessageDataSchema } from "@shared/schemas/auth";
-import { Button, ButtonVariants } from "@ui/index";
-import { useEffect, useState, type ReactElement } from "react";
+import { VerifyEmailInputSchema, VerifyEmailResultDataSchema } from "@shared/schemas/auth";
+import { Button, ButtonVariants, Field, FieldLabel, Input } from "@ui/index";
+import { useEffect, useState, type ReactElement, type SubmitEvent } from "react";
+import * as v from "valibot";
 
 export function VerifyPendingPage(): ReactElement {
   const location = useRouterLocation();
@@ -47,24 +48,36 @@ export function VerifyEmailPage(): ReactElement {
   const redirect = params.get("redirect") || "/";
   const loginPath = buildAuthPath("/login", appId, redirect);
 
-  const [capturedToken] = useState<string>(() => params.get("token")?.trim() || "");
+  const [capturedToken] = useState<string>(() => extractUrlToken(location.search, "token"));
+  const [requiresPassword, setRequiresPassword] = useState(false);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Scrub the one-time verification token from the browser URL bar and session history
   useEffect(() => {
-    scrubSearchParam("token");
+    scrubUrlToken("token");
   }, []);
 
-  const handleVerify = async (): Promise<void> => {
+  const submitVerification = async (withPassword: boolean): Promise<void> => {
     if (!capturedToken) {
       return;
     }
 
     setError(null);
+
+    const payload = withPassword ? { token: capturedToken, password, confirmPassword } : { token: capturedToken };
+    const parsed = v.safeParse(VerifyEmailInputSchema, payload);
+    if (!parsed.success) {
+      setError(parsed.issues[0]?.message ?? "Please check your verification details.");
+      return;
+    }
+
     setIsSubmitting(true);
-    const result = await apiPost("/api/auth/verify-email", { token: capturedToken }, SuccessMessageDataSchema);
+    const result = await apiPost("/api/auth/verify-email", parsed.output, VerifyEmailResultDataSchema);
     setIsSubmitting(false);
 
     if (!result.ok) {
@@ -72,7 +85,26 @@ export function VerifyEmailPage(): ReactElement {
       return;
     }
 
-    setSuccessMessage(result.data.message);
+    switch (result.data.status) {
+      case "verified":
+        setRequiresPassword(false);
+        setInfoMessage(null);
+        setSuccessMessage(result.data.message);
+        return;
+      case "password_required":
+        setRequiresPassword(true);
+        setInfoMessage(result.data.message);
+        return;
+      default: {
+        const _exhaustive: never = result.data;
+        throw new Error(`Unhandled verify status: ${JSON.stringify(_exhaustive)}`);
+      }
+    }
+  };
+
+  const handlePasswordSubmit = (event: SubmitEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    void submitVerification(true);
   };
 
   const isMissingToken = capturedToken.length === 0;
@@ -81,22 +113,66 @@ export function VerifyEmailPage(): ReactElement {
   return (
     <AuthShell title="Email verification" subtitle="Confirm to activate your email address.">
       {isMissingToken ? <AuthAlert tone="danger">No verification token was provided.</AuthAlert> : null}
+      {infoMessage && !isVerified ? <AuthAlert tone="info">{infoMessage}</AuthAlert> : null}
       {successMessage ? <AuthAlert tone="success">{successMessage}</AuthAlert> : null}
       {error ? <AuthAlert tone="danger">{error}</AuthAlert> : null}
 
-      {!isMissingToken && !isVerified ? (
+      {!isMissingToken && !isVerified && !requiresPassword ? (
         <Button
           type="button"
           variant={ButtonVariants.Primary}
           disabled={isSubmitting}
           className="w-full"
           onClick={() => {
-            void handleVerify();
+            void submitVerification(false);
           }}
         >
           <CheckCircleIcon aria-hidden="true" className="size-4.5" />
           <span>{isSubmitting ? "Verifying..." : "Verify Email Address"}</span>
         </Button>
+      ) : null}
+
+      {!isMissingToken && !isVerified && requiresPassword ? (
+        <form onSubmit={handlePasswordSubmit} className="flex flex-col gap-4">
+          <Field>
+            <FieldLabel htmlFor="verify-password">Password</FieldLabel>
+            <Input
+              id="verify-password"
+              type="password"
+              autoComplete="new-password"
+              placeholder="Minimum 8 characters"
+              value={password}
+              onChange={(event) => {
+                setPassword(event.target.value);
+              }}
+              minLength={8}
+              maxLength={128}
+              required
+            />
+          </Field>
+
+          <Field>
+            <FieldLabel htmlFor="verify-confirm-password">Confirm password</FieldLabel>
+            <Input
+              id="verify-confirm-password"
+              type="password"
+              autoComplete="new-password"
+              placeholder="••••••••"
+              value={confirmPassword}
+              onChange={(event) => {
+                setConfirmPassword(event.target.value);
+              }}
+              minLength={8}
+              maxLength={128}
+              required
+            />
+          </Field>
+
+          <Button type="submit" variant={ButtonVariants.Primary} disabled={isSubmitting} className="w-full">
+            <CheckCircleIcon aria-hidden="true" className="size-4.5" />
+            <span>{isSubmitting ? "Verifying..." : "Set Password & Verify"}</span>
+          </Button>
+        </form>
       ) : null}
 
       <Button

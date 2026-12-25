@@ -29,6 +29,17 @@ export class UserTokenVersionRepository {
     await this.setUserVersion(userId, REVOKED_USER_TOKEN_VERSION);
   }
 
+  /**
+   * Synchronizes KV token_version while preserving the -1 revocation tombstone for locked accounts.
+   */
+  async syncUserVersion(userId: string, isLocked: 0 | 1, version: number): Promise<void> {
+    if (isLocked === 1) {
+      await this.markUserRevoked(userId);
+      return;
+    }
+    await this.setUserVersion(userId, version);
+  }
+
   async clearUserVersion(userId: string): Promise<void> {
     await this.kv.delete(this.getKey(userId));
   }

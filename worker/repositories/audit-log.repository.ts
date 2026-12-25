@@ -30,7 +30,7 @@ export class AuditLogRepository {
     }
   }
 
-  async prune(daysToKeep = 30, batchSize = 1000, maxBatches = 20): Promise<number> {
+  async prune(daysToKeep = 30, batchSize = 1000, maxBatches = 100): Promise<number> {
     const safeDays = Math.max(1, Math.trunc(daysToKeep));
     const cutoffModifier = `-${safeDays} days`;
     let totalDeleted = 0;

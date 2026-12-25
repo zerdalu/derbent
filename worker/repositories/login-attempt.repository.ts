@@ -1,3 +1,5 @@
+import { normalizeRateLimitIp } from "@worker/utils/ip";
+
 export interface LoginAttemptCounts {
   readonly ipAttempts: number;
   readonly emailAttempts: number;
@@ -12,7 +14,7 @@ export class LoginAttemptRepository {
 
   private getKey(email: string, ip: string): string {
     const normalizedEmail = email.toLowerCase().trim();
-    const normalizedIp = ip.trim();
+    const normalizedIp = normalizeRateLimitIp(ip);
     return `login_attempt:${normalizedEmail}:${normalizedIp}`;
   }
 
@@ -101,7 +103,7 @@ export class LoginAttemptRepository {
       .run();
   }
 
-  async pruneExpired(batchSize = 1000, maxBatches = 20): Promise<number> {
+  async pruneExpired(batchSize = 1000, maxBatches = 100): Promise<number> {
     let totalDeleted = 0;
     try {
       for (let i = 0; i < maxBatches; i++) {

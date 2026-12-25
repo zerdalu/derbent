@@ -1,5 +1,6 @@
 import type { AdminUpdateUserInput, AdminUserView, PaginatedResult } from "@shared/schemas/admin";
 import type { AuditLogRepository } from "@worker/repositories/audit-log.repository";
+import type { OAuthIdentityRepository } from "@worker/repositories/oauth-identity.repository";
 import type { TokenRepository } from "@worker/repositories/token.repository";
 import type { UserTokenVersionRepository } from "@worker/repositories/user-token-version.repository";
 import type { UserRepository } from "@worker/repositories/user.repository";
@@ -24,6 +25,7 @@ function toAdminUserView(user: UserRecord): AdminUserView {
 
 export class AdminUserService {
   private readonly userRepo: UserRepository;
+  private readonly oauthIdentityRepo: OAuthIdentityRepository;
   private readonly auditLogRepo: AuditLogRepository;
   private readonly userTokenVersionRepo: UserTokenVersionRepository;
   private readonly tokenRepo: TokenRepository;
@@ -31,12 +33,14 @@ export class AdminUserService {
 
   constructor(
     userRepo: UserRepository,
+    oauthIdentityRepo: OAuthIdentityRepository,
     auditLogRepo: AuditLogRepository,
     userTokenVersionRepo: UserTokenVersionRepository,
     tokenRepo: TokenRepository,
     hashIterations: number,
   ) {
     this.userRepo = userRepo;
+    this.oauthIdentityRepo = oauthIdentityRepo;
     this.auditLogRepo = auditLogRepo;
     this.userTokenVersionRepo = userTokenVersionRepo;
     this.tokenRepo = tokenRepo;
@@ -95,7 +99,7 @@ export class AdminUserService {
     }
 
     if (shouldRotateVersion) {
-      await this.userTokenVersionRepo.setUserVersion(userId, updatedUser.token_version);
+      await this.userTokenVersionRepo.syncUserVersion(userId, updatedUser.is_locked, updatedUser.token_version);
     }
 
     await this.auditLogRepo.log({
@@ -122,7 +126,7 @@ export class AdminUserService {
 
     const phash = await hashPassword(newPassword, this.hashIterations);
     const newVersion = await this.userRepo.updatePassword(userId, phash);
-    await this.userTokenVersionRepo.setUserVersion(userId, newVersion);
+    await this.userTokenVersionRepo.syncUserVersion(userId, user.is_locked, newVersion);
 
     await this.auditLogRepo.log({
       action: "admin_force_password_reset",
@@ -154,7 +158,7 @@ export class AdminUserService {
       }),
     ]);
 
-    await this.userTokenVersionRepo.setUserVersion(userId, newVersion);
+    await this.userTokenVersionRepo.syncUserVersion(userId, user.is_locked, newVersion);
   }
 
   async deleteUser(userId: string, actor?: AdminActorContext): Promise<void> {
@@ -163,9 +167,11 @@ export class AdminUserService {
       throw new AppError("User not found", 404);
     }
 
+    const userArtifactStatements = await this.tokenRepo.prepareDeleteUserArtifacts(userId, user.email);
     await this.userRepo.executeBatch([
       this.auditLogRepo.prepareAnonymizeByUserId(userId, user.email),
-      ...this.tokenRepo.prepareDeleteUserArtifacts(userId),
+      ...userArtifactStatements,
+      this.oauthIdentityRepo.prepareDeleteByUserId(userId),
       this.userRepo.prepareDelete(userId),
       this.auditLogRepo.prepareLog({
         action: "admin_delete_user",
@@ -185,7 +191,7 @@ export class AdminUserService {
     }
 
     const newVersion = await this.userRepo.incrementTokenVersion(userId);
-    await this.userTokenVersionRepo.setUserVersion(userId, newVersion);
+    await this.userTokenVersionRepo.syncUserVersion(userId, user.is_locked, newVersion);
 
     await this.auditLogRepo.log({
       action: "admin_revoke_sessions",

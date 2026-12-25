@@ -1,15 +1,22 @@
 import {
+  MagicLinkPreviewInputSchema,
   MagicLinkRequestInputSchema,
   VerifyMagicLinkInputSchema,
   type LoginResultData,
+  type MagicLinkPreviewData,
   type SuccessMessageData,
 } from "@shared/schemas/auth";
 import type { ApiResponse } from "@shared/types/api-response";
-import { TWO_FACTOR_CHALLENGE_COOKIE } from "@worker/handlers/auth-two-factor.handler";
 import { validationError } from "@worker/handlers/http.utils";
 import { AppError } from "@worker/types/errors";
 import type { HonoEnv } from "@worker/types/hono-env";
-import { buildCookieOptions, buildHostCookieOptions, SESSION_COOKIE_NAME } from "@worker/utils/cookie";
+import {
+  buildCookieOptions,
+  buildHostCookieOptions,
+  resolveHostCookieName,
+  SESSION_COOKIE_NAME,
+  TWO_FACTOR_CHALLENGE_COOKIE_BASE,
+} from "@worker/utils/cookie";
 import {
   clearCurrentSessions,
   getClientInfo,
@@ -64,6 +71,25 @@ export class AuthMagicLinkHandler {
     }
   }
 
+  static async previewMagicLink(c: Context<HonoEnv>): Promise<Response> {
+    try {
+      const body = await readJsonBody(c);
+      const result = v.safeParse(MagicLinkPreviewInputSchema, body);
+      if (!result.success) {
+        return validationError(c, result.issues[0]?.message ?? "Magic link token is required.");
+      }
+
+      const preview = await c.get("authService").previewMagicLink(result.output.token);
+      const response: ApiResponse<MagicLinkPreviewData> = {
+        success: true,
+        data: { maskedEmail: preview.maskedEmail },
+      };
+      return c.json(response, 200);
+    } catch (error: unknown) {
+      return handleApiError(c, error);
+    }
+  }
+
   static async verifyMagicLink(c: Context<HonoEnv>): Promise<Response> {
     try {
       const body = await readJsonBody(c);
@@ -87,7 +113,8 @@ export class AuthMagicLinkHandler {
         .verifyMagicLink(result.output.token, resolved.appId, ip, userAgent);
 
       if (loginResult.requires2FA) {
-        setCookie(c, TWO_FACTOR_CHALLENGE_COOKIE, loginResult.twoFactorToken, buildHostCookieOptions(config, 300));
+        const challengeCookieName = resolveHostCookieName(TWO_FACTOR_CHALLENGE_COOKIE_BASE, config);
+        setCookie(c, challengeCookieName, loginResult.twoFactorToken, buildHostCookieOptions(config, 300));
         const response: ApiResponse<LoginResultData> = {
           success: true,
           data: {

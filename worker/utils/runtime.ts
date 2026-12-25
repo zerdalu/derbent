@@ -3,6 +3,7 @@ import { isConfigFlagEnabled } from "@worker/middleware/config.middleware";
 import { AppRepository } from "@worker/repositories/app.repository";
 import { AuditLogRepository } from "@worker/repositories/audit-log.repository";
 import { LoginAttemptRepository } from "@worker/repositories/login-attempt.repository";
+import { OAuthIdentityRepository } from "@worker/repositories/oauth-identity.repository";
 import { SessionRepository } from "@worker/repositories/session.repository";
 import { SettingsRepository } from "@worker/repositories/settings.repository";
 import { TokenRepository } from "@worker/repositories/token.repository";
@@ -14,18 +15,25 @@ import { EmailService } from "@worker/services/email.service";
 import { AppError } from "@worker/types/errors";
 import type { HonoEnv } from "@worker/types/hono-env";
 import type { AdminActorContext, AppRecord, DerbentConfig } from "@worker/types/models";
-import { parseCookieHeaderAll, SESSION_COOKIE_NAME } from "@worker/utils/cookie";
+import {
+  buildCookieOptions,
+  buildHostCookieOptions,
+  parseCookieHeaderAll,
+  SESSION_COOKIE_NAME,
+} from "@worker/utils/cookie";
 import { Logger } from "@worker/utils/logger";
 import { sanitizeRedirect } from "@worker/utils/url";
 import type { Context } from "hono";
+import { deleteCookie } from "hono/cookie";
 
 const MAX_PBKDF2_ITERATIONS = 100000;
-const MIN_PBKDF2_ITERATIONS = 10000;
+const MIN_PBKDF2_ITERATIONS = 100000;
 
 export interface RuntimeServices {
   readonly config: DerbentConfig;
   readonly logger: Logger;
   readonly userRepo: UserRepository;
+  readonly oauthIdentityRepo: OAuthIdentityRepository;
   readonly sessionRepo: SessionRepository;
   readonly tokenRepo: TokenRepository;
   readonly userTokenVersionRepo: UserTokenVersionRepository;
@@ -70,6 +78,7 @@ export function createRuntimeServices(
 ): RuntimeServices {
   const logger = new Logger(config.LOG_LEVEL || "info");
   const userRepo = new UserRepository(env.DB);
+  const oauthIdentityRepo = new OAuthIdentityRepository(env.DB);
   const sessionRepo = new SessionRepository(env.KV);
   const tokenRepo = new TokenRepository(env.DB, env.DERBENT_ENCRYPTION_KEY);
   const userTokenVersionRepo = new UserTokenVersionRepository(env.KV);
@@ -97,6 +106,7 @@ export function createRuntimeServices(
 
   const authService = new AuthService(
     userRepo,
+    oauthIdentityRepo,
     sessionRepo,
     tokenRepo,
     userTokenVersionRepo,
@@ -112,6 +122,7 @@ export function createRuntimeServices(
 
   const adminService = new AdminService(
     userRepo,
+    oauthIdentityRepo,
     auditLogRepo,
     userTokenVersionRepo,
     appRepo,
@@ -124,6 +135,7 @@ export function createRuntimeServices(
     config,
     logger,
     userRepo,
+    oauthIdentityRepo,
     sessionRepo,
     tokenRepo,
     userTokenVersionRepo,
@@ -139,8 +151,8 @@ export function createRuntimeServices(
 
 export function getClientInfo(c: Context<HonoEnv>): { readonly ip: string; readonly userAgent: string } {
   return {
-    ip: c.req.header("cf-connecting-ip") || "unknown",
-    userAgent: c.req.header("user-agent") || "unknown",
+    ip: c.req.header("cf-connecting-ip")?.trim() || "unknown",
+    userAgent: c.req.header("user-agent")?.trim() ?? "",
   };
 }
 
@@ -252,6 +264,17 @@ export async function clearCurrentSessions(c: Context<HonoEnv>): Promise<void> {
         logger.warn(`Failed to clean up previous session: ${error.message}`);
       }
     }
+  }
+}
+
+/**
+ * Expires both host-only and domain-scoped session cookies so stale cookies
+ * cannot linger after logout or password rotation.
+ */
+export function clearSessionCookies(c: Context<HonoEnv>, config: DerbentConfig): void {
+  deleteCookie(c, SESSION_COOKIE_NAME, buildHostCookieOptions(config));
+  if (config.APP_ENV === "production" && config.COOKIE_DOMAIN) {
+    deleteCookie(c, SESSION_COOKIE_NAME, buildCookieOptions(config));
   }
 }
 

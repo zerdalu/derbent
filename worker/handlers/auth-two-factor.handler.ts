@@ -1,5 +1,6 @@
 import {
   TwoFactorCodeInputSchema,
+  TwoFactorEnableInputSchema,
   TwoFactorVerifyInputSchema,
   type RedirectResultData,
   type SuccessMessageData,
@@ -9,7 +10,13 @@ import type { ApiResponse } from "@shared/types/api-response";
 import { getActiveSession, validationError } from "@worker/handlers/http.utils";
 import { AppError } from "@worker/types/errors";
 import type { HonoEnv } from "@worker/types/hono-env";
-import { buildCookieOptions, buildHostCookieOptions, SESSION_COOKIE_NAME } from "@worker/utils/cookie";
+import {
+  buildCookieOptions,
+  buildHostCookieOptions,
+  resolveHostCookieName,
+  SESSION_COOKIE_NAME,
+  TWO_FACTOR_CHALLENGE_COOKIE_BASE,
+} from "@worker/utils/cookie";
 import {
   clearCurrentSessions,
   getClientInfo,
@@ -21,8 +28,6 @@ import { generateSecret } from "@worker/utils/totp";
 import type { Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import * as v from "valibot";
-
-export const TWO_FACTOR_CHALLENGE_COOKIE = "two_factor_challenge";
 
 export class AuthTwoFactorHandler {
   static async getTwoFactorSetup(c: Context<HonoEnv>): Promise<Response> {
@@ -38,10 +43,12 @@ export class AuthTwoFactorHandler {
         throw new AppError("Authentication required.", 401);
       }
 
+      const hasPassword = !user.phash.startsWith("OAUTH:");
+
       if (user.two_factor_enabled === 1) {
         const response: ApiResponse<TwoFactorSetupStateData> = {
           success: true,
-          data: { enabled: true },
+          data: { enabled: true, hasPassword },
         };
         return c.json(response, 200);
       }
@@ -62,6 +69,7 @@ export class AuthTwoFactorHandler {
           secret,
           otpauthUrl,
           email: user.email,
+          hasPassword,
         },
       };
       return c.json(response, 200);
@@ -78,15 +86,33 @@ export class AuthTwoFactorHandler {
       }
 
       const body = await readJsonBody(c);
-      const result = v.safeParse(TwoFactorCodeInputSchema, body);
+      const result = v.safeParse(TwoFactorEnableInputSchema, body);
       if (!result.success) {
         return validationError(c, result.issues[0]?.message ?? "A 6-digit code is required.");
       }
 
+      const config = c.get("config");
       const { ip, userAgent } = getClientInfo(c);
-      await c
+      const mutation = await c
         .get("authService")
-        .enableTwoFactor(active.session.userId, result.output.code, ip, userAgent, active.sessionId);
+        .enableTwoFactor(
+          active.session.userId,
+          result.output.code,
+          result.output.currentPassword,
+          ip,
+          userAgent,
+          active.sessionId,
+          active.session.createdAt,
+        );
+
+      if (mutation.rotatedSessionId) {
+        setCookie(
+          c,
+          SESSION_COOKIE_NAME,
+          mutation.rotatedSessionId,
+          buildCookieOptions(config, mutation.remainingSessionSeconds),
+        );
+      }
 
       const response: ApiResponse<SuccessMessageData> = {
         success: true,
@@ -111,10 +137,20 @@ export class AuthTwoFactorHandler {
         return validationError(c, result.issues[0]?.message ?? "A 6-digit code is required.");
       }
 
+      const config = c.get("config");
       const { ip, userAgent } = getClientInfo(c);
-      await c
+      const mutation = await c
         .get("authService")
         .disableTwoFactor(active.session.userId, result.output.code, ip, userAgent, active.sessionId);
+
+      if (mutation.rotatedSessionId) {
+        setCookie(
+          c,
+          SESSION_COOKIE_NAME,
+          mutation.rotatedSessionId,
+          buildCookieOptions(config, mutation.remainingSessionSeconds),
+        );
+      }
 
       const response: ApiResponse<SuccessMessageData> = {
         success: true,
@@ -128,6 +164,7 @@ export class AuthTwoFactorHandler {
 
   static async verifyTwoFactorLogin(c: Context<HonoEnv>): Promise<Response> {
     const config = c.get("config");
+    const challengeCookieName = resolveHostCookieName(TWO_FACTOR_CHALLENGE_COOKIE_BASE, config);
     try {
       const body = await readJsonBody(c);
       const result = v.safeParse(TwoFactorVerifyInputSchema, body);
@@ -135,7 +172,7 @@ export class AuthTwoFactorHandler {
         return validationError(c, result.issues[0]?.message ?? "Invalid two-factor verification request.");
       }
 
-      const cookieToken = getCookie(c, TWO_FACTOR_CHALLENGE_COOKIE)?.trim();
+      const cookieToken = getCookie(c, challengeCookieName)?.trim();
       if (!cookieToken) {
         throw new AppError("Session expired. Please log in again.", 401);
       }
@@ -153,7 +190,7 @@ export class AuthTwoFactorHandler {
         .get("authService")
         .verifyTwoFactorLogin(cookieToken, result.output.code, ip, userAgent, resolved.appId);
 
-      deleteCookie(c, TWO_FACTOR_CHALLENGE_COOKIE, buildHostCookieOptions(config));
+      deleteCookie(c, challengeCookieName, buildHostCookieOptions(config));
 
       await clearCurrentSessions(c);
       const cookieOpts = buildCookieOptions(config, 86400);
@@ -166,7 +203,7 @@ export class AuthTwoFactorHandler {
       return c.json(response, 200);
     } catch (error: unknown) {
       if (error instanceof AppError && (error.status === 401 || error.status === 429)) {
-        deleteCookie(c, TWO_FACTOR_CHALLENGE_COOKIE, buildHostCookieOptions(config));
+        deleteCookie(c, challengeCookieName, buildHostCookieOptions(config));
       }
       return handleApiError(c, error);
     }

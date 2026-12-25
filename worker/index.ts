@@ -59,12 +59,18 @@ function attachCoreMiddleware(router: Hono<HonoEnv>): void {
       },
     }),
   );
+  router.use("*", async (c, next) => {
+    await next();
+    c.res.headers.set("Cache-Control", "no-store");
+    c.res.headers.set("Pragma", "no-cache");
+  });
   router.use("*", configMiddleware());
 
   router.use("*", async (c, next) => {
     const services = createRuntimeServices(c.env, c.get("config"));
     c.set("logger", services.logger);
     c.set("appRepo", services.appRepo);
+    c.set("tokenRepo", services.tokenRepo);
     c.set("authService", services.authService);
     c.set("adminService", services.adminService);
     await next();
@@ -73,6 +79,8 @@ function attachCoreMiddleware(router: Hono<HonoEnv>): void {
 
 function attachErrorHandlers(router: Hono<HonoEnv>): void {
   router.notFound((c): Response => {
+    c.header("Cache-Control", "no-store");
+    c.header("Pragma", "no-cache");
     const notFoundResponse: ApiResponse<never> = {
       success: false,
       error: {
@@ -84,6 +92,8 @@ function attachErrorHandlers(router: Hono<HonoEnv>): void {
   });
 
   router.onError((err, c): Response => {
+    c.header("Cache-Control", "no-store");
+    c.header("Pragma", "no-cache");
     if (err instanceof HTTPException) {
       if (err.res) {
         return err.getResponse();
@@ -148,6 +158,7 @@ authApiRoutes.post("/reset-password", rateLimit(), (c) => AuthPasswordHandler.re
 authApiRoutes.post("/change-password", rateLimit(), (c) => AuthPasswordHandler.changePassword(c));
 
 authApiRoutes.post("/magic-link/request", rateLimit(), (c) => AuthMagicLinkHandler.requestMagicLink(c));
+authApiRoutes.post("/magic-link/preview", rateLimit(), (c) => AuthMagicLinkHandler.previewMagicLink(c));
 authApiRoutes.post("/magic-link/verify", rateLimit(), (c) => AuthMagicLinkHandler.verifyMagicLink(c));
 
 authApiRoutes.get("/2fa/setup", rateLimit(), (c) => AuthTwoFactorHandler.getTwoFactorSetup(c));

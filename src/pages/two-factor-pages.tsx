@@ -7,6 +7,7 @@ import {
   RedirectResultDataSchema,
   SuccessMessageDataSchema,
   TwoFactorCodeInputSchema,
+  TwoFactorEnableInputSchema,
   TwoFactorSetupStateDataSchema,
   TwoFactorVerifyInputSchema,
   type TwoFactorSetupStateData,
@@ -116,6 +117,7 @@ export function TwoFactorVerifyPage(): ReactElement {
 export function TwoFactorSetupPage(): ReactElement {
   const [fetchState, setFetchState] = useState<SetupFetchState | null>(null);
   const [code, setCode] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -155,16 +157,25 @@ export function TwoFactorSetupPage(): ReactElement {
     navigate("/");
   };
 
-  const submitToggle = async (endpoint: string, successParam: string): Promise<void> => {
+  const submitEnable = async (): Promise<void> => {
     setSubmitError(null);
-    const parsed = v.safeParse(TwoFactorCodeInputSchema, { code });
+    const requiresPassword = setupState?.hasPassword !== false;
+    if (requiresPassword && currentPassword.length === 0) {
+      setSubmitError("Current password is required to enable two-factor authentication.");
+      return;
+    }
+
+    const parsed = v.safeParse(TwoFactorEnableInputSchema, {
+      code,
+      ...(requiresPassword ? { currentPassword } : {}),
+    });
     if (!parsed.success) {
       setSubmitError(parsed.issues[0]?.message ?? "Please enter a valid 6-digit code.");
       return;
     }
 
     setIsSubmitting(true);
-    const res = await apiPost(endpoint, parsed.output, SuccessMessageDataSchema);
+    const res = await apiPost("/api/auth/2fa/enable", parsed.output, SuccessMessageDataSchema);
     setIsSubmitting(false);
 
     if (!res.ok) {
@@ -176,17 +187,41 @@ export function TwoFactorSetupPage(): ReactElement {
       return;
     }
 
-    navigate(`/?success=${successParam}`);
+    navigate("/?success=2fa_enabled");
+  };
+
+  const submitDisable = async (): Promise<void> => {
+    setSubmitError(null);
+    const parsed = v.safeParse(TwoFactorCodeInputSchema, { code });
+    if (!parsed.success) {
+      setSubmitError(parsed.issues[0]?.message ?? "Please enter a valid 6-digit code.");
+      return;
+    }
+
+    setIsSubmitting(true);
+    const res = await apiPost("/api/auth/2fa/disable", parsed.output, SuccessMessageDataSchema);
+    setIsSubmitting(false);
+
+    if (!res.ok) {
+      if (res.status === 401) {
+        navigate(buildAuthPath("/login", null, "/2fa/setup"), { replace: true });
+        return;
+      }
+      setSubmitError(res.message);
+      return;
+    }
+
+    navigate("/?success=2fa_disabled");
   };
 
   const handleEnableSubmit = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault();
-    void submitToggle("/api/auth/2fa/enable", "2fa_enabled");
+    void submitEnable();
   };
 
   const handleDisableSubmit = (event: SubmitEvent<HTMLFormElement>): void => {
     event.preventDefault();
-    void submitToggle("/api/auth/2fa/disable", "2fa_disabled");
+    void submitDisable();
   };
 
   const formattedSecret =
@@ -224,6 +259,24 @@ export function TwoFactorSetupPage(): ReactElement {
           </div>
 
           <form onSubmit={handleEnableSubmit} className="flex flex-col gap-4">
+            {setupState.hasPassword !== false ? (
+              <Field>
+                <FieldLabel htmlFor="twofa-setup-password">Current Password</FieldLabel>
+                <Input
+                  id="twofa-setup-password"
+                  type="password"
+                  autoComplete="current-password"
+                  placeholder="••••••••"
+                  value={currentPassword}
+                  onChange={(event) => {
+                    setCurrentPassword(event.target.value);
+                  }}
+                  maxLength={128}
+                  required
+                />
+              </Field>
+            ) : null}
+
             <Field>
               <FieldLabel htmlFor="twofa-setup-code">Enter the 6-digit code from your app</FieldLabel>
               <Input

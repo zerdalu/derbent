@@ -36,6 +36,10 @@ export async function getActiveSession(
   const authService = c.get("authService");
   const logger = c.get("logger");
   const { ip, userAgent } = getClientInfo(c);
+  if (!userAgent) {
+    return null;
+  }
+
   const cookieHeader = c.req.header("Cookie") ?? "";
 
   const cookieValues = parseCookieHeaderAll(cookieHeader, SESSION_COOKIE_NAME);

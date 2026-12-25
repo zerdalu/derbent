@@ -59,8 +59,8 @@ export class UserRepository {
     return null;
   }
 
-  async create(user: Omit<UserRecord, "created_at" | "updated_at">): Promise<void> {
-    await this.db
+  prepareCreate(user: Omit<UserRecord, "created_at" | "updated_at">): D1PreparedStatement {
+    return this.db
       .prepare(
         `INSERT INTO users (id, email, phash, metadata, email_verified, token_version, two_factor_secret, two_factor_enabled, is_locked)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -75,8 +75,11 @@ export class UserRepository {
         user.two_factor_secret,
         user.two_factor_enabled,
         user.is_locked,
-      )
-      .run();
+      );
+  }
+
+  async create(user: Omit<UserRecord, "created_at" | "updated_at">): Promise<void> {
+    await this.prepareCreate(user).run();
   }
 
   async setLockedStatus(userId: string, locked: boolean): Promise<void> {

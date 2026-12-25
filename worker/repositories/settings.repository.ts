@@ -24,7 +24,7 @@ export class SettingsRepository {
   }
 
   async update(key: string, value: string, isSecret: boolean, masterKey?: string): Promise<void> {
-    const storedValue = isSecret ? await encryptSecret(value, masterKey ?? "") : value;
+    const storedValue = isSecret ? await encryptSecret(value, masterKey ?? "", key) : value;
     await this.db
       .prepare(
         `INSERT INTO settings (key, value, is_secret)
@@ -49,7 +49,9 @@ export class SettingsRepository {
       if (mutation.type === "delete") {
         statements.push(this.db.prepare("DELETE FROM settings WHERE key = ?").bind(mutation.key));
       } else {
-        const storedValue = mutation.isSecret ? await encryptSecret(mutation.value, masterKey) : mutation.value;
+        const storedValue = mutation.isSecret
+          ? await encryptSecret(mutation.value, masterKey, mutation.key)
+          : mutation.value;
         statements.push(
           this.db
             .prepare(
@@ -96,7 +98,7 @@ export class SettingsRepository {
 
       if (record.is_secret === 1) {
         try {
-          configMap[record.key] = await decryptSecret(record.value, masterKey);
+          configMap[record.key] = await decryptSecret(record.value, masterKey, record.key);
         } catch (error: unknown) {
           hadDecryptionError = true;
           if (error instanceof Error) {

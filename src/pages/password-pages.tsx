@@ -1,6 +1,6 @@
 import { AuthAlert, AuthShell } from "@/components/auth-shell";
 import { apiGet, apiPost } from "@/utils/api-client";
-import { buildAuthPath, navigate, scrubSearchParam, useRouterLocation } from "@/utils/router";
+import { buildAuthPath, extractUrlToken, navigate, scrubUrlToken, useRouterLocation } from "@/utils/router";
 import { KeyIcon } from "@phosphor-icons/react";
 import {
   ChangePasswordInputSchema,
@@ -121,9 +121,8 @@ export function ForgotPasswordPage(): ReactElement {
 
 export function ResetPasswordPage(): ReactElement {
   const location = useRouterLocation();
-  const params = new URLSearchParams(location.search);
 
-  const [capturedToken] = useState<string>(() => params.get("token")?.trim() || "");
+  const [capturedToken] = useState<string>(() => extractUrlToken(location.search, "token"));
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -131,7 +130,7 @@ export function ResetPasswordPage(): ReactElement {
 
   // Scrub the password reset token from the browser URL bar and session history
   useEffect(() => {
-    scrubSearchParam("token");
+    scrubUrlToken("token");
   }, []);
 
   const submitReset = async (): Promise<void> => {
