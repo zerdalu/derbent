@@ -2,7 +2,7 @@
 
 This document is the canonical integration reference for AI coding agents working on consuming projects that authenticate users through **Derbent**.
 
-> **Current deployment assumption:** Every consuming application shares the **`example.com`** root domain (e.g. `app.example.com`, `admin.example.com`), while Derbent runs at **`https://derbent.example.com`** in production and **`http://localhost:7777`** in local development.
+> **Current deployment assumption:** Every consuming application shares the **`example.com`** root domain (e.g. `app.example.com`, `admin.example.com`), while Derbent runs at **`https://derbent.example.com`** in production and **`http://localhost:7777`** (configurable via `devPort` in `derbent.config.json`) in local development.
 
 ---
 
@@ -65,7 +65,7 @@ Browser (https://<app>.example.com)
                └── Worker RPC via Service Binding (env.DERBENT_SERVICE)
                      ├── verifySession(cookieHeader, appId, clientIp, clientUserAgent)
                      └── logoutSession(cookieHeader)
-                           └──► Derbent Worker ("derbent") ──► KV (steady state, 0 D1 queries)
+                           └──► Derbent Worker (<worker-name>) ──► KV (steady state, 0 D1 queries)
 ```
 
 ### Shared-Domain Cookies (`*.example.com`)
@@ -140,7 +140,8 @@ curl -X POST http://localhost:7777/api/admin/apps \
 Validation rules for app registration:
 
 - `id`: required, matches `/^[a-z0-9-]+$/` (lowercase alphanumeric and dashes only).
-- `prod_url` / `dev_url`: required valid `http://` or `https://` URLs. Derbent compares the **origin** (`protocol + hostname + port`) of `redirect` parameters against `prod_url` (and also `dev_url` when Derbent runs in `development` mode).
+- `prod_url`: required valid `https://` URL.
+- `dev_url`: required valid `http://` or `https://` URL. Derbent compares the **origin** (`protocol + hostname + port`) of `redirect` parameters against `prod_url` (and also `dev_url` when Derbent runs in `development` mode).
 - `allow_signups` / `allow_logins` / `show_on_dashboard`: integer `0` or `1` (each optional on create, defaulting to `1`).
 - `icon` (optional): raw SVG string, max 16 KB, sanitized against XSS.
 
@@ -376,11 +377,13 @@ export async function verifyDerbentRequest(
   const result = await env.DERBENT_SERVICE.verifySession(derbentCookies, env.DERBENT_APP_ID, clientIp, clientUa);
 
   if (result.ok && cacheKey && typeof caches !== "undefined") {
+    // Do NOT set `private` here: Cloudflare's `caches.default` refuses to store `private` responses.
+    // This synthetic response is internal-only (never returned to browsers) and keyed by SHA-256(cookie + UA).
     const cacheResponse = new Response(JSON.stringify(result.session), {
       status: 200,
       headers: {
         "Content-Type": "application/json",
-        "Cache-Control": `private, max-age=${cacheTtlSeconds}`,
+        "Cache-Control": `max-age=${cacheTtlSeconds}`,
       },
     });
     await caches.default.put(cacheKey, cacheResponse);
@@ -392,7 +395,7 @@ export async function verifyDerbentRequest(
 
 > **Edge Cache & KV Consistency Notes:**
 >
-> - Cloudflare's `caches.default` ignores `Vary: Cookie`. Always encode `SHA-256(derbentCookies + "\0" + userAgent)` into the cache URL.
+> - Cloudflare's `caches.default` ignores `Vary: Cookie` and refuses to cache responses marked `Cache-Control: private` or carrying `Set-Cookie`. Always encode `SHA-256(derbentCookies + "\0" + userAgent)` into the cache URL and use `Cache-Control: max-age=...` (without `private`) on the internal synthetic cache response.
 > - Binding the cache key to `User-Agent` preserves Derbent's hijack protection.
 > - Keep `cacheTtlSeconds` short (e.g. `30`–`60` seconds). Passing `{ useEdgeCache: false }` bypasses your Worker's local `caches.default` entry so you read directly from Derbent's KV store (which itself has up to ~60s eventual consistency across remote PoPs).
 > - Delete the cache entry during logout (shown in Step 6).
@@ -507,14 +510,32 @@ import { buildCacheKey, extractDerbentCookies } from "../lib/derbent-auth";
 import type { AppHonoEnv } from "../middleware/auth";
 
 export async function handleLogout(c: Context<AppHonoEnv>): Promise<Response> {
-  // 0. Basic same-origin CSRF protection (never expose logout as GET)
+  // 0. Same-origin CSRF protection (never expose logout as GET)
+  const isProd = c.env.APP_ENV === "production";
+  const requestOrigin = new URL(c.req.url).origin;
   const fetchSite = c.req.header("Sec-Fetch-Site");
   if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
     return c.json({ success: false, error: { code: "FORBIDDEN", message: "Cross-origin logout forbidden." } }, 403);
   }
+
   const origin = c.req.header("Origin");
-  if (origin && origin !== new URL(c.req.url).origin) {
+  const referer = c.req.header("Referer");
+  if (origin && origin !== requestOrigin) {
     return c.json({ success: false, error: { code: "FORBIDDEN", message: "Invalid request origin." } }, 403);
+  }
+  if (!origin && referer) {
+    let refererOrigin = "";
+    try {
+      refererOrigin = new URL(referer).origin;
+    } catch {
+      refererOrigin = "";
+    }
+    if (refererOrigin !== requestOrigin) {
+      return c.json({ success: false, error: { code: "FORBIDDEN", message: "Invalid request referer." } }, 403);
+    }
+  }
+  if (isProd && !origin && !referer && fetchSite !== "same-origin") {
+    return c.json({ success: false, error: { code: "FORBIDDEN", message: "Missing request origin context." } }, 403);
   }
 
   const cookieHeader = c.req.header("Cookie") ?? "";
@@ -530,22 +551,23 @@ export async function handleLogout(c: Context<AppHonoEnv>): Promise<Response> {
     // 2. Purge edge cache entry if your app caches verifySession results
     const clientUa = (c.req.header("user-agent") ?? "").trim();
     if (clientUa && typeof caches !== "undefined") {
-      const cacheKey = await buildCacheKey(new URL(c.req.url).origin, c.env.DERBENT_APP_ID, derbentCookies, clientUa);
+      const cacheKey = await buildCacheKey(requestOrigin, c.env.DERBENT_APP_ID, derbentCookies, clientUa);
       await caches.default.delete(cacheKey);
     }
   }
 
-  // 3. Clear cookie in the browser with attributes matching how Derbent set it
-  const isProd = c.env.APP_ENV === "production";
-  const clearOptions = {
+  // 3. Clear both host-only and domain-scoped cookies so stale cookies cannot linger
+  const baseClearOptions = {
     path: "/",
     httpOnly: true,
     sameSite: "Lax" as const,
     secure: isProd,
-    ...(isProd && c.env.COOKIE_DOMAIN ? { domain: c.env.COOKIE_DOMAIN } : {}),
   };
 
-  deleteCookie(c, "derbent_session", clearOptions);
+  deleteCookie(c, "derbent_session", baseClearOptions);
+  if (isProd && c.env.COOKIE_DOMAIN) {
+    deleteCookie(c, "derbent_session", { ...baseClearOptions, domain: c.env.COOKIE_DOMAIN });
+  }
 
   return c.json({ success: true }, 200);
 }
@@ -573,7 +595,7 @@ export async function handleLogout(c: Context<AppHonoEnv>): Promise<Response> {
 
 ### Host & Cookie Rules
 
-- Derbent runs locally on **`http://localhost:7777`**.
+- Derbent runs locally on **`http://localhost:7777`** by default (configured via `devPort` in `derbent.config.json`).
 - Run your consuming app on **`http://localhost:<port>`** (e.g. `http://localhost:5173` or `http://localhost:8787`).
 - **Always use `localhost` for both apps.** Do not access one on `localhost` and the other on `127.0.0.1` — browsers treat them as different hosts and will not share cookies.
 - Make sure your app's `dev_url` (e.g. `http://localhost:5173`) is registered in Derbent's local D1 `apps` table so redirects back from `http://localhost:7777/login` work.

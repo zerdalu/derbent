@@ -63,6 +63,7 @@ export default defineConfig(({ mode }) => {
         EMAIL_QUEUE: bindings.queue({
           name: cfg.cloudflare.emailQueue,
         }),
+        AUTH_RATE_LIMIT_PERIOD: bindings.text(String(cfg.cloudflare.rateLimit.period)),
         AUTH_LIMITER: bindings.rateLimit({
           namespace: cfg.cloudflare.rateLimitNamespace,
           simple: {

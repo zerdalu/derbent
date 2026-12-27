@@ -14,7 +14,7 @@ All JSON API endpoints return the `ApiResponse<T>` envelope:
 - Success: `{ "success": true, "data": ... }`
 - Error: `{ "success": false, "error": { "code": "...", "message": "..." } }`
 
-`/api/auth/*` endpoints enforce IP rate limiting (`AUTH_LIMITER`), and state-changing requests enforce `application/json` plus `Origin` / `Sec-Fetch-Site` CSRF validation.
+Sensitive `/api/auth/*` and `/auth/*` endpoints enforce bucketed per-IP rate limiting via `AUTH_LIMITER` (isolated by `credentials`, `2fa`, `email`, `token`, and `oauth` buckets, with `Retry-After` on JSON `429` responses and `/login?error=too_many_requests` redirects on browser `/auth/*` routes). Read-only SPA bootstrap endpoints (`/api/auth/dashboard`, `/api/auth/context`, `/api/auth/2fa/setup`) and logout (`/api/auth/logout`, `/api/auth/logout-all`) are intentionally excluded from `AUTH_LIMITER`. State-changing `/api/auth/*` requests enforce `application/json` plus `Origin` / `Sec-Fetch-Site` CSRF validation.
 
 | Endpoint                                | Method | Description                                                                            |
 | :-------------------------------------- | :----- | :------------------------------------------------------------------------------------- |

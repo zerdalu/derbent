@@ -610,6 +610,7 @@ function createTestEnv(overrides: Partial<CloudflareBindings> = {}): CloudflareB
     EMAIL_QUEUE: {
       send: async (): Promise<void> => undefined,
     } as unknown as Queue,
+    AUTH_RATE_LIMIT_PERIOD: "60",
     AUTH_LIMITER: {
       limit: async (): Promise<{ readonly success: boolean }> => ({ success: true }),
     } as unknown as RateLimit,
@@ -1467,18 +1468,18 @@ describe("security audit remediations", () => {
       } as unknown as RateLimit,
     });
 
-    // Two rotating IPv6 addresses in the same /64 produce the same rate-limit bucket key
+    // Two rotating IPv6 addresses in the same /64 produce the same bucket-prefixed rate-limit key
     await app.request(
-      "http://localhost:7777/api/auth/context",
+      "http://localhost:7777/auth/github",
       { headers: { "cf-connecting-ip": "2001:db8:1:2::10" } },
       env,
     );
     await app.request(
-      "http://localhost:7777/api/auth/context",
+      "http://localhost:7777/auth/github",
       { headers: { "cf-connecting-ip": "2001:db8:1:2::9999" } },
       env,
     );
-    expect(seenLimiterKeys).toEqual(["2001:0db8:0001:0002::/64", "2001:0db8:0001:0002::/64"]);
+    expect(seenLimiterKeys).toEqual(["oauth:2001:0db8:0001:0002::/64", "oauth:2001:0db8:0001:0002::/64"]);
 
     // 15 failed login attempts from 15 distinct IPv4 addresses trip the per-email lockout on attempt 16
     for (let i = 1; i <= 15; i++) {
@@ -2471,5 +2472,117 @@ describe("security audit remediations", () => {
     };
     const lockRepo = new UserRepository(createMockDb({ users: [lockedUser] }));
     await expect(lockRepo.updatePassword(lockedUser.id, "new-hash", true)).rejects.toThrow(/locked/i);
+  });
+
+  it("isolates AUTH_LIMITER by functional bucket, skips read/logout routes, sets Retry-After, and redirects OAuth 429s", async (): Promise<void> => {
+    const seenKeys: string[] = [];
+    const env = createTestEnv({
+      AUTH_LIMITER: {
+        limit: async ({ key }: { readonly key: string }): Promise<{ readonly success: boolean }> => {
+          seenKeys.push(key);
+          return { success: true };
+        },
+      } as unknown as RateLimit,
+    });
+
+    const jsonHeaders = {
+      "Content-Type": "application/json",
+      Origin: "http://localhost:7777",
+      "Sec-Fetch-Site": "same-origin",
+      "User-Agent": "Vitest-Agent",
+      "cf-connecting-ip": "203.0.113.5",
+    };
+
+    // Read-only SPA bootstrap & logout routes must never consume AUTH_LIMITER quota
+    await app.request("http://localhost:7777/api/auth/dashboard", { headers: jsonHeaders }, env);
+    await app.request("http://localhost:7777/api/auth/context", { headers: jsonHeaders }, env);
+    await app.request("http://localhost:7777/api/auth/2fa/setup", { headers: jsonHeaders }, env);
+    await app.request(
+      "http://localhost:7777/api/auth/logout",
+      { method: "POST", headers: jsonHeaders, body: JSON.stringify({ redirect: "/" }) },
+      env,
+    );
+    await app.request(
+      "http://localhost:7777/api/auth/logout-all",
+      { method: "POST", headers: jsonHeaders, body: JSON.stringify({ redirect: "/" }) },
+      env,
+    );
+    expect(seenKeys).toEqual([]);
+
+    // Sensitive routes use distinct functional buckets so flows do not cannibalize each other
+    await app.request(
+      "http://localhost:7777/api/auth/login",
+      { method: "POST", headers: jsonHeaders, body: JSON.stringify({}) },
+      env,
+    );
+    await app.request(
+      "http://localhost:7777/api/auth/2fa/verify",
+      { method: "POST", headers: jsonHeaders, body: JSON.stringify({}) },
+      env,
+    );
+    await app.request(
+      "http://localhost:7777/api/auth/forgot-password",
+      { method: "POST", headers: jsonHeaders, body: JSON.stringify({}) },
+      env,
+    );
+    await app.request(
+      "http://localhost:7777/api/auth/verify-email",
+      { method: "POST", headers: jsonHeaders, body: JSON.stringify({}) },
+      env,
+    );
+    await app.request("http://localhost:7777/auth/github", { headers: { "cf-connecting-ip": "203.0.113.5" } }, env);
+
+    expect(seenKeys).toEqual([
+      "credentials:203.0.113.5",
+      "2fa:203.0.113.5",
+      "email:203.0.113.5",
+      "token:203.0.113.5",
+      "oauth:203.0.113.5",
+    ]);
+
+    // Exhausted JSON route returns 429 with Retry-After matching AUTH_RATE_LIMIT_PERIOD
+    const blockedEnv = createTestEnv({
+      AUTH_RATE_LIMIT_PERIOD: "10",
+      AUTH_LIMITER: {
+        limit: async (): Promise<{ readonly success: boolean }> => ({ success: false }),
+      } as unknown as RateLimit,
+    });
+
+    const jsonBlockedRes = await app.request(
+      "http://localhost:7777/api/auth/login",
+      { method: "POST", headers: jsonHeaders, body: JSON.stringify({}) },
+      blockedEnv,
+    );
+    expect(jsonBlockedRes.status).toBe(429);
+    expect(jsonBlockedRes.headers.get("retry-after")).toBe("10");
+    const blockedBody = v.parse(ErrorResponseSchema, await jsonBlockedRes.json());
+    expect(blockedBody.error.code).toBe("TOO_MANY_REQUESTS");
+
+    // Exhausted OAuth browser routes redirect back to /login with error=too_many_requests (preserving valid app_id/redirect)
+    const oauthInitBlocked = await app.request(
+      "http://localhost:7777/auth/github?app_id=acme&redirect=https%3A%2F%2Facme.example.com%2Fdash",
+      { headers: { "cf-connecting-ip": "203.0.113.5" } },
+      blockedEnv,
+    );
+    expect(oauthInitBlocked.status).toBe(302);
+    expect(oauthInitBlocked.headers.get("location")).toBe(
+      "/login?app_id=acme&redirect=https%3A%2F%2Facme.example.com%2Fdash&error=too_many_requests",
+    );
+
+    const oauthEvilRedirectBlocked = await app.request(
+      "http://localhost:7777/auth/google?app_id=acme&redirect=https%3A%2F%2Fevil.example%2Fphish",
+      { headers: { "cf-connecting-ip": "203.0.113.5" } },
+      blockedEnv,
+    );
+    expect(oauthEvilRedirectBlocked.status).toBe(302);
+    expect(oauthEvilRedirectBlocked.headers.get("location")).toBe("/login?app_id=acme&error=too_many_requests");
+
+    const oauthCallbackBlocked = await app.request(
+      "http://localhost:7777/auth/github/callback?code=abc&state=xyz",
+      { headers: { "cf-connecting-ip": "203.0.113.5" } },
+      blockedEnv,
+    );
+    expect(oauthCallbackBlocked.status).toBe(302);
+    expect(oauthCallbackBlocked.headers.get("location")).toBe("/login?error=too_many_requests");
   });
 });

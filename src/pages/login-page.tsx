@@ -37,6 +37,8 @@ function resolveQueryError(errorParam: string | null): string | null {
       return "An account with this email already exists. Please sign in with your password or original sign-in method.";
     case "email_not_verified":
       return "Email verification is required before signing in.";
+    case "too_many_requests":
+      return "Too many attempts in a short period. Please wait a moment and try again.";
     default:
       return null;
   }

@@ -58,6 +58,7 @@ describe("Derbent template configuration", () => {
     expect(parsed.tagline).toBe(DEFAULT_TAGLINE);
     expect(parsed.cloudflare.cron).toBe(DEFAULT_CRON);
     expect(parsed.cloudflare.rateLimit).toEqual(DEFAULT_RATE_LIMIT);
+    expect(DEFAULT_RATE_LIMIT).toEqual({ limit: 20, period: 60 });
     expect(parsed.defaults).toEqual({
       useDynamicConfig: true,
       allowSignups: true,

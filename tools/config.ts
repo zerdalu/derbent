@@ -12,7 +12,7 @@ export const DEFAULT_DESCRIPTION = "Self-hosted authentication and SSO engine po
 export const DEFAULT_TAGLINE = "Security with care and ease";
 export const DEFAULT_DEV_PORT = 7777;
 export const DEFAULT_CRON = "0 0 * * *";
-export const DEFAULT_RATE_LIMIT = { limit: 10, period: 60 } as const;
+export const DEFAULT_RATE_LIMIT = { limit: 20, period: 60 } as const;
 
 export const PLACEHOLDER_D1_ID = "00000000-0000-0000-0000-000000000000";
 export const PLACEHOLDER_KV_ID = "00000000000000000000000000000000";

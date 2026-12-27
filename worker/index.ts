@@ -10,7 +10,7 @@ import { AuthHandler } from "@worker/handlers/auth.handler";
 import { OAuthHandler } from "@worker/handlers/oauth.handler";
 import { configMiddleware, resolveEffectiveConfig } from "@worker/middleware/config.middleware";
 import { csrfProtection } from "@worker/middleware/csrf.middleware";
-import { adminAuth, rateLimit } from "@worker/middleware/guard.middleware";
+import { adminAuth, rateLimit, RateLimitBuckets } from "@worker/middleware/guard.middleware";
 import { EmailQueueMessageSchema } from "@worker/services/email.service";
 import { AppError } from "@worker/types/errors";
 import type { HonoEnv } from "@worker/types/hono-env";
@@ -146,35 +146,50 @@ app.get("/api/health", (c): Response => {
 const authApiRoutes = new Hono<HonoEnv>();
 authApiRoutes.use("*", csrfProtection());
 
-authApiRoutes.get("/dashboard", rateLimit(), (c) => AuthHandler.getDashboard(c));
-authApiRoutes.get("/context", rateLimit(), (c) => AuthHandler.getAuthContext(c));
+authApiRoutes.get("/dashboard", (c) => AuthHandler.getDashboard(c));
+authApiRoutes.get("/context", (c) => AuthHandler.getAuthContext(c));
 
-authApiRoutes.post("/login", rateLimit(), (c) => AuthHandler.login(c));
-authApiRoutes.post("/register", rateLimit(), (c) => AuthHandler.register(c));
-authApiRoutes.post("/logout", rateLimit(), (c) => AuthSessionHandler.logout(c));
-authApiRoutes.post("/logout-all", rateLimit(), (c) => AuthSessionHandler.logoutAll(c));
+authApiRoutes.post("/login", rateLimit(RateLimitBuckets.Credentials), (c) => AuthHandler.login(c));
+authApiRoutes.post("/register", rateLimit(RateLimitBuckets.Email), (c) => AuthHandler.register(c));
+authApiRoutes.post("/logout", (c) => AuthSessionHandler.logout(c));
+authApiRoutes.post("/logout-all", (c) => AuthSessionHandler.logoutAll(c));
 
-authApiRoutes.post("/verify-email", rateLimit(), (c) => AuthHandler.verifyEmail(c));
-authApiRoutes.post("/forgot-password", rateLimit(), (c) => AuthPasswordHandler.forgotPassword(c));
-authApiRoutes.post("/reset-password", rateLimit(), (c) => AuthPasswordHandler.resetPassword(c));
-authApiRoutes.post("/change-password", rateLimit(), (c) => AuthPasswordHandler.changePassword(c));
+authApiRoutes.post("/verify-email", rateLimit(RateLimitBuckets.Token), (c) => AuthHandler.verifyEmail(c));
+authApiRoutes.post("/forgot-password", rateLimit(RateLimitBuckets.Email), (c) => AuthPasswordHandler.forgotPassword(c));
+authApiRoutes.post("/reset-password", rateLimit(RateLimitBuckets.Token), (c) => AuthPasswordHandler.resetPassword(c));
+authApiRoutes.post("/change-password", rateLimit(RateLimitBuckets.Credentials), (c) =>
+  AuthPasswordHandler.changePassword(c),
+);
 
-authApiRoutes.post("/magic-link/request", rateLimit(), (c) => AuthMagicLinkHandler.requestMagicLink(c));
-authApiRoutes.post("/magic-link/preview", rateLimit(), (c) => AuthMagicLinkHandler.previewMagicLink(c));
-authApiRoutes.post("/magic-link/verify", rateLimit(), (c) => AuthMagicLinkHandler.verifyMagicLink(c));
+authApiRoutes.post("/magic-link/request", rateLimit(RateLimitBuckets.Email), (c) =>
+  AuthMagicLinkHandler.requestMagicLink(c),
+);
+authApiRoutes.post("/magic-link/preview", rateLimit(RateLimitBuckets.Token), (c) =>
+  AuthMagicLinkHandler.previewMagicLink(c),
+);
+authApiRoutes.post("/magic-link/verify", rateLimit(RateLimitBuckets.Token), (c) =>
+  AuthMagicLinkHandler.verifyMagicLink(c),
+);
 
-authApiRoutes.get("/2fa/setup", rateLimit(), (c) => AuthTwoFactorHandler.getTwoFactorSetup(c));
-authApiRoutes.post("/2fa/enable", rateLimit(), (c) => AuthTwoFactorHandler.enableTwoFactor(c));
-authApiRoutes.post("/2fa/disable", rateLimit(), (c) => AuthTwoFactorHandler.disableTwoFactor(c));
-authApiRoutes.post("/2fa/verify", rateLimit(), (c) => AuthTwoFactorHandler.verifyTwoFactorLogin(c));
+authApiRoutes.get("/2fa/setup", (c) => AuthTwoFactorHandler.getTwoFactorSetup(c));
+authApiRoutes.post("/2fa/enable", rateLimit(RateLimitBuckets.TwoFactor), (c) =>
+  AuthTwoFactorHandler.enableTwoFactor(c),
+);
+authApiRoutes.post("/2fa/disable", rateLimit(RateLimitBuckets.TwoFactor), (c) =>
+  AuthTwoFactorHandler.disableTwoFactor(c),
+);
+authApiRoutes.post("/2fa/verify", rateLimit(RateLimitBuckets.TwoFactor), (c) =>
+  AuthTwoFactorHandler.verifyTwoFactorLogin(c),
+);
 
 app.route("/api/auth", authApiRoutes);
 
 // OAuth Routes (kept at /auth/* for existing OAuth provider callback configurations)
-app.get("/auth/github", rateLimit(), (c) => OAuthHandler.handleGitHubLogin(c));
-app.get("/auth/github/callback", rateLimit(), (c) => OAuthHandler.handleGitHubCallback(c));
-app.get("/auth/google", rateLimit(), (c) => OAuthHandler.handleGoogleLogin(c));
-app.get("/auth/google/callback", rateLimit(), (c) => OAuthHandler.handleGoogleCallback(c));
+const oauthRateLimit = rateLimit(RateLimitBuckets.OAuth, { onLimit: "oauth-redirect" });
+app.get("/auth/github", oauthRateLimit, (c) => OAuthHandler.handleGitHubLogin(c));
+app.get("/auth/github/callback", oauthRateLimit, (c) => OAuthHandler.handleGitHubCallback(c));
+app.get("/auth/google", oauthRateLimit, (c) => OAuthHandler.handleGoogleLogin(c));
+app.get("/auth/google/callback", oauthRateLimit, (c) => OAuthHandler.handleGoogleCallback(c));
 
 attachErrorHandlers(app);
 
