@@ -3,6 +3,7 @@ import * as v from "valibot";
 
 export const EmailSchema = v.pipe(
   v.string("Email is required."),
+  v.maxLength(320, "Email address is too long."),
   v.transform((value) => value.trim().toLowerCase()),
   v.minLength(1, "Email is required."),
   v.maxLength(254, "Email address is too long."),
@@ -17,21 +18,23 @@ export const PasswordSchema = v.pipe(
 
 export const TotpCodeSchema = v.pipe(
   v.string("Code is required."),
+  v.maxLength(16, "Code must be a 6-digit number."),
   v.transform((value) => value.trim()),
   v.regex(/^[0-9]{6}$/, "Code must be a 6-digit number."),
 );
 
 export const AppIdFieldSchema = v.optional(
   v.pipe(
-    v.nullable(v.string()),
+    v.nullable(v.pipe(v.string(), v.maxLength(128, "Application ID is too long."))),
     v.transform((value) => {
       const trimmed = value?.trim() ?? "";
       return trimmed.length > 0 ? trimmed : undefined;
     }),
+    v.check((value) => value === undefined || value.length <= 64, "Application ID is too long."),
   ),
 );
 
-export const RedirectFieldSchema = v.optional(v.string(), "/");
+export const RedirectFieldSchema = v.optional(v.pipe(v.string(), v.maxLength(2048, "Redirect URL is too long.")), "/");
 
 export const LoginInputSchema = v.object({
   email: EmailSchema,
@@ -45,7 +48,10 @@ export const RegisterInputSchema = v.pipe(
   v.object({
     email: EmailSchema,
     password: PasswordSchema,
-    confirmPassword: v.string("Please confirm your password."),
+    confirmPassword: v.pipe(
+      v.string("Please confirm your password."),
+      v.maxLength(128, "Password must not exceed 128 characters."),
+    ),
     appId: AppIdFieldSchema,
     redirect: RedirectFieldSchema,
   }),
@@ -60,9 +66,16 @@ export type ForgotPasswordInput = v.InferOutput<typeof ForgotPasswordInputSchema
 
 export const ResetPasswordInputSchema = v.pipe(
   v.object({
-    token: v.pipe(v.string("Reset token is required."), v.minLength(1, "Reset token is required.")),
+    token: v.pipe(
+      v.string("Reset token is required."),
+      v.minLength(1, "Reset token is required."),
+      v.maxLength(128, "Reset token is invalid."),
+    ),
     password: PasswordSchema,
-    confirmPassword: v.string("Please confirm your password."),
+    confirmPassword: v.pipe(
+      v.string("Please confirm your password."),
+      v.maxLength(128, "Password must not exceed 128 characters."),
+    ),
   }),
   v.check((input) => input.password === input.confirmPassword, "Passwords do not match."),
 );
@@ -76,7 +89,10 @@ export const ChangePasswordInputSchema = v.pipe(
       v.maxLength(128, "Password must not exceed 128 characters."),
     ),
     newPassword: PasswordSchema,
-    confirmNewPassword: v.string("Please confirm your new password."),
+    confirmNewPassword: v.pipe(
+      v.string("Please confirm your new password."),
+      v.maxLength(128, "Password must not exceed 128 characters."),
+    ),
   }),
   v.check((input) => input.newPassword === input.confirmNewPassword, "New passwords do not match."),
 );
@@ -91,9 +107,13 @@ export type MagicLinkRequestInput = v.InferOutput<typeof MagicLinkRequestInputSc
 
 export const VerifyEmailInputSchema = v.pipe(
   v.object({
-    token: v.pipe(v.string("Verification token is required."), v.minLength(1, "Verification token is required.")),
+    token: v.pipe(
+      v.string("Verification token is required."),
+      v.minLength(1, "Verification token is required."),
+      v.maxLength(128, "Verification token is invalid."),
+    ),
     password: v.optional(PasswordSchema),
-    confirmPassword: v.optional(v.string()),
+    confirmPassword: v.optional(v.pipe(v.string(), v.maxLength(128, "Password must not exceed 128 characters."))),
   }),
   v.check(
     (input) => input.password === undefined || input.password === input.confirmPassword,
@@ -103,7 +123,11 @@ export const VerifyEmailInputSchema = v.pipe(
 export type VerifyEmailInput = v.InferOutput<typeof VerifyEmailInputSchema>;
 
 export const MagicLinkPreviewInputSchema = v.object({
-  token: v.pipe(v.string("Magic link token is required."), v.minLength(1, "Magic link token is required.")),
+  token: v.pipe(
+    v.string("Magic link token is required."),
+    v.minLength(1, "Magic link token is required."),
+    v.maxLength(128, "Magic link token is invalid."),
+  ),
 });
 export type MagicLinkPreviewInput = v.InferOutput<typeof MagicLinkPreviewInputSchema>;
 
@@ -113,7 +137,11 @@ export const MagicLinkPreviewDataSchema = v.object({
 export type MagicLinkPreviewData = v.InferOutput<typeof MagicLinkPreviewDataSchema>;
 
 export const VerifyMagicLinkInputSchema = v.object({
-  token: v.pipe(v.string("Magic link token is required."), v.minLength(1, "Magic link token is required.")),
+  token: v.pipe(
+    v.string("Magic link token is required."),
+    v.minLength(1, "Magic link token is required."),
+    v.maxLength(128, "Magic link token is invalid."),
+  ),
   appId: AppIdFieldSchema,
   redirect: RedirectFieldSchema,
 });
@@ -141,6 +169,9 @@ export const TwoFactorEnableInputSchema = v.object({
   ),
 });
 export type TwoFactorEnableInput = v.InferOutput<typeof TwoFactorEnableInputSchema>;
+
+export const TwoFactorDisableInputSchema = TwoFactorEnableInputSchema;
+export type TwoFactorDisableInput = v.InferOutput<typeof TwoFactorDisableInputSchema>;
 
 export const AppActionInputSchema = v.object({
   appId: AppIdFieldSchema,

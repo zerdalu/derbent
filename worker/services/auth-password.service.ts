@@ -120,15 +120,16 @@ export class AuthPasswordService {
     const phash = await hashPassword(newPassword, this.hashIterations);
     let newVersion: number;
 
-    // Completing password reset via an email token proves email ownership
+    // Completing password reset via an email token proves email ownership; require is_locked = 0 atomically
+    // so a concurrent admin lock is never overwritten in KV.
     if (user.email_verified === 0) {
-      const updatedVersion = await this.userRepo.verifyEmail(user.id, phash);
+      const updatedVersion = await this.userRepo.verifyEmail(user.id, phash, true);
       newVersion = updatedVersion ?? user.token_version + 1;
     } else {
-      newVersion = await this.userRepo.updatePassword(user.id, phash);
+      newVersion = await this.userRepo.updatePassword(user.id, phash, true);
     }
 
-    await this.userTokenVersionRepo.setUserVersion(user.id, newVersion);
+    await this.userTokenVersionRepo.syncUserVersion(user.id, 0, newVersion);
     await this.loginAttemptRepo.clearAttempts(user.email, ip);
 
     await this.auditLogRepo.log({
@@ -191,8 +192,8 @@ export class AuthPasswordService {
 
     await this.tokenRepo.clearPasswordChangeAttempts(userId);
     const phash = await hashPassword(newPassword, this.hashIterations);
-    const newVersion = await this.userRepo.updatePassword(userId, phash);
-    await this.userTokenVersionRepo.syncUserVersion(userId, user.is_locked, newVersion);
+    const newVersion = await this.userRepo.updatePassword(userId, phash, true);
+    await this.userTokenVersionRepo.syncUserVersion(userId, 0, newVersion);
 
     await this.auditLogRepo.log({
       action: "password_changed",

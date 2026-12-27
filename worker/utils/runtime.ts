@@ -29,6 +29,9 @@ import { deleteCookie } from "hono/cookie";
 const MAX_PBKDF2_ITERATIONS = 100000;
 const MIN_PBKDF2_ITERATIONS = 100000;
 
+export const DEFAULT_AUTH_JSON_MAX_BYTES = 16 * 1024;
+export const DEFAULT_ADMIN_JSON_MAX_BYTES = 64 * 1024;
+
 export interface RuntimeServices {
   readonly config: DerbentConfig;
   readonly logger: Logger;
@@ -163,9 +166,50 @@ export function getAdminActorInfo(c: Context<HonoEnv>): AdminActorContext {
   };
 }
 
-export async function readJsonBody(c: Context<HonoEnv>): Promise<unknown> {
+export async function readJsonBody(c: Context<HonoEnv>, maxBytes = DEFAULT_AUTH_JSON_MAX_BYTES): Promise<unknown> {
+  const contentLengthHeader = c.req.header("content-length");
+  if (contentLengthHeader) {
+    const declaredBytes = Number.parseInt(contentLengthHeader, 10);
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
+      throw new AppError("Request body is too large.", 413, "PAYLOAD_TOO_LARGE");
+    }
+  }
+
+  const body = c.req.raw.body;
+  if (!body) {
+    throw new AppError("Invalid JSON request body.", 400, "INVALID_JSON");
+  }
+
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+
   try {
-    return await c.req.json();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel();
+        throw new AppError("Request body is too large.", 413, "PAYLOAD_TOO_LARGE");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const merged = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  try {
+    return JSON.parse(new TextDecoder().decode(merged)) as unknown;
   } catch {
     throw new AppError("Invalid JSON request body.", 400, "INVALID_JSON");
   }

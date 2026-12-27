@@ -1,3 +1,5 @@
+const MAX_REDIRECT_LENGTH = 2048;
+
 function hasControlCharacter(input: string): boolean {
   for (let i = 0; i < input.length; i++) {
     const code = input.charCodeAt(i);
@@ -8,8 +10,23 @@ function hasControlCharacter(input: string): boolean {
   return false;
 }
 
+function isDisallowedRelativeRedirectPath(relativePath: string): boolean {
+  try {
+    const normalizedPath = new URL(relativePath, "https://derbent.invalid").pathname.toLowerCase();
+    return (
+      normalizedPath === "/auth" ||
+      normalizedPath.startsWith("/auth/") ||
+      normalizedPath === "/api" ||
+      normalizedPath.startsWith("/api/")
+    );
+  } catch {
+    return true;
+  }
+}
+
 /**
- * Validates and sanitizes a redirect target to prevent open redirect vulnerabilities.
+ * Validates and sanitizes a redirect target to prevent open redirect vulnerabilities
+ * and chaining into internal auth/API initiation endpoints.
  */
 export function sanitizeRedirect(rawRedirect: unknown, allowedOrigins: readonly string[] = []): string {
   if (typeof rawRedirect !== "string") {
@@ -17,13 +34,13 @@ export function sanitizeRedirect(rawRedirect: unknown, allowedOrigins: readonly 
   }
 
   const trimmed = rawRedirect.trim();
-  if (trimmed.length === 0 || hasControlCharacter(trimmed)) {
+  if (trimmed.length === 0 || trimmed.length > MAX_REDIRECT_LENGTH || hasControlCharacter(trimmed)) {
     return "/";
   }
 
   // Safe relative path: starts with a single '/' and not '//' or '/\'
   if (trimmed.startsWith("/") && !trimmed.startsWith("//") && !trimmed.startsWith("/\\")) {
-    return trimmed;
+    return isDisallowedRelativeRedirectPath(trimmed) ? "/" : trimmed;
   }
 
   // Absolute URL: require explicit http:// or https:// scheme, reject embedded credentials,

@@ -287,13 +287,13 @@ function createMockDb(options: MockDbOptions = {}): D1Database {
 
       if (
         normalizedSql.startsWith(
-          "UPDATE users SET phash = ?, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING token_version",
+          "UPDATE users SET phash = ?, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
         )
       ) {
         const phash = asString(boundArgs[0]);
         const id = asString(boundArgs[1]);
         const existing = users.get(id);
-        if (!existing) {
+        if (!existing || (normalizedSql.includes("AND is_locked = 0") && existing.is_locked === 1)) {
           return null;
         }
         const updated: UserRecord = {
@@ -307,13 +307,13 @@ function createMockDb(options: MockDbOptions = {}): D1Database {
 
       if (
         normalizedSql.startsWith(
-          "UPDATE users SET phash = ?, email_verified = 1, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING token_version",
+          "UPDATE users SET phash = ?, email_verified = 1, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
         )
       ) {
         const phash = asString(boundArgs[0]);
         const id = asString(boundArgs[1]);
         const existing = users.get(id);
-        if (!existing) {
+        if (!existing || (normalizedSql.includes("AND is_locked = 0") && existing.is_locked === 1)) {
           return null;
         }
         const updated: UserRecord = {
@@ -2029,5 +2029,447 @@ describe("security audit remediations", () => {
       await contextRes.json(),
     );
     expect(body.data.providers).toEqual({ github: false, google: false });
+  });
+
+  it("blocks GET-based OAuth linking, prevents pre-2FA linking, and blocks relative /auth and /api redirects", async (): Promise<void> => {
+    const phash = await hashPassword("StrongPassword123!", 100000);
+    const encryptedSecret = await encryptTotpSecret("JBSWY3DPEHPK3PXP", "test-encryption-key", "user-2fa-link");
+    const mfaUser: UserRecord = {
+      id: "user-2fa-link",
+      email: "mfa-link@example.com",
+      email_verified: 1,
+      phash,
+      token_version: 1,
+      metadata: "{}",
+      two_factor_secret: encryptedSecret,
+      two_factor_enabled: 1,
+      is_locked: 0,
+      created_at: "2026-01-01 00:00:00",
+      updated_at: "2026-01-01 00:00:00",
+    };
+
+    const db = createMockDb({ users: [mfaUser] });
+    const env = createTestEnv({
+      APP_ENV: "production",
+      BASE_URL: "https://derbent.example.com",
+      COOKIE_DOMAIN: ".example.com",
+      GITHUB_CLIENT_ID: "gh-id",
+      GITHUB_CLIENT_SECRET: "gh-secret",
+      GOOGLE_CLIENT_ID: "google-id",
+      GOOGLE_CLIENT_SECRET: "google-secret",
+      DB: db,
+    });
+
+    // GET /auth/{github,google}?intent=link must be rejected without setting an OAuth state cookie
+    const ghLinkRes = await app.request("https://derbent.example.com/auth/github?intent=link", undefined, env);
+    expect(ghLinkRes.status).toBe(302);
+    expect(ghLinkRes.headers.get("location")).toContain("error=github_failed");
+    expect(ghLinkRes.headers.get("set-cookie")).toBeNull();
+
+    const googleLinkRes = await app.request("https://derbent.example.com/auth/google?intent=link", undefined, env);
+    expect(googleLinkRes.status).toBe(302);
+    expect(googleLinkRes.headers.get("location")).toContain("error=google_failed");
+    expect(googleLinkRes.headers.get("set-cookie")).toBeNull();
+
+    // Service-level linking refuses 2FA-enabled accounts without committing to oauth_identities
+    const services = createRuntimeServices(env, {
+      APP_ENV: "production",
+      LOG_LEVEL: "warn",
+      APP_NAME: "Derbent",
+      BASE_URL: "https://derbent.example.com",
+      ALLOW_SIGNUPS: "true",
+      ALLOW_LOGINS: "true",
+      PBKDF2_ITERATIONS: "100000",
+      AUDIT_LOG_RETENTION_DAYS: "30",
+    });
+    await expect(
+      services.authService.loginWithOAuth(
+        "attacker@example.com",
+        "github",
+        "gh-attacker-1",
+        null,
+        "203.0.113.10",
+        "Browser",
+        mfaUser.id,
+      ),
+    ).rejects.toThrow(/two-factor/i);
+    expect(await new OAuthIdentityRepository(db).findByProviderUser("github", "gh-attacker-1")).toBeNull();
+
+    // Relative redirect sanitizer blocks chaining into /auth/* and /api/*
+    expect(sanitizeRedirect("/auth/github?intent=link")).toBe("/");
+    expect(sanitizeRedirect("/./auth/google")).toBe("/");
+    expect(sanitizeRedirect("/foo/../api/auth/dashboard")).toBe("/");
+    expect(sanitizeRedirect("/2fa/setup")).toBe("/2fa/setup");
+  });
+
+  it("emits an indistinguishable reg_verify_nonce Set-Cookie for existing accounts on POST /api/auth/register", async (): Promise<void> => {
+    const existingUser: UserRecord = {
+      id: "enum-existing",
+      email: "existing@example.com",
+      email_verified: 1,
+      phash: "existing-phash",
+      token_version: 1,
+      metadata: "{}",
+      two_factor_secret: null,
+      two_factor_enabled: 0,
+      is_locked: 0,
+      created_at: "2026-01-01 00:00:00",
+      updated_at: "2026-01-01 00:00:00",
+    };
+
+    const env = createTestEnv({
+      APP_ENV: "production",
+      BASE_URL: "https://derbent.example.com",
+      COOKIE_DOMAIN: ".example.com",
+      DB: createMockDb({ users: [existingUser] }),
+    });
+
+    const existingRes = await app.request(
+      "https://derbent.example.com/api/auth/register",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://derbent.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          "User-Agent": "Probe-Agent",
+        },
+        body: JSON.stringify({
+          email: "existing@example.com",
+          password: "ValidPassword123!",
+          confirmPassword: "ValidPassword123!",
+          redirect: "/",
+        }),
+      },
+      env,
+    );
+
+    expect(existingRes.status).toBe(201);
+    const existingCookie = existingRes.headers.get("set-cookie") ?? "";
+    expect(existingCookie).toContain(`__Host-${REG_VERIFY_NONCE_COOKIE_BASE}=`);
+    expect(existingCookie).toContain("HttpOnly");
+    expect(existingCookie).toContain("Secure");
+  });
+
+  it("blocks bound and unlinked OAuth logins when email_verified is 0 without overwriting phash", async (): Promise<void> => {
+    const originalPhash = await hashPassword("OriginalPassword123!", 100000);
+    const unverifiedUser: UserRecord = {
+      id: "user-unverified-oauth",
+      email: "unverified@example.com",
+      email_verified: 0,
+      phash: originalPhash,
+      token_version: 2,
+      metadata: '{"role":"staff"}',
+      two_factor_secret: null,
+      two_factor_enabled: 0,
+      is_locked: 0,
+      created_at: "2026-01-01 00:00:00",
+      updated_at: "2026-01-01 00:00:00",
+    };
+    const boundGoogle: OAuthIdentityRecord = {
+      provider: "google",
+      provider_user_id: "google-sub-unverified",
+      user_id: unverifiedUser.id,
+      email: unverifiedUser.email,
+      created_at: "2026-01-01 00:00:00",
+      updated_at: "2026-01-01 00:00:00",
+    };
+
+    const db = createMockDb({ users: [unverifiedUser], oauthIdentities: [boundGoogle] });
+    const env = createTestEnv({ DB: db });
+    const services = createRuntimeServices(env, {
+      APP_ENV: "development",
+      LOG_LEVEL: "warn",
+      APP_NAME: "Derbent",
+      BASE_URL: "http://localhost:7777",
+      ALLOW_SIGNUPS: "true",
+      ALLOW_LOGINS: "true",
+      PBKDF2_ITERATIONS: "100000",
+      AUDIT_LOG_RETENTION_DAYS: "30",
+    });
+
+    // Bound OAuth identity must be rejected when email_verified = 0
+    await expect(
+      services.authService.loginWithOAuth(
+        unverifiedUser.email,
+        "google",
+        "google-sub-unverified",
+        null,
+        "127.0.0.1",
+        "Agent",
+      ),
+    ).rejects.toThrow(/verification is required/i);
+
+    // Unlinked OAuth provider must NOT overwrite phash or silently bind to the unverified account
+    await expect(
+      services.authService.loginWithOAuth(unverifiedUser.email, "github", "gh-new-id", null, "127.0.0.1", "Agent"),
+    ).rejects.toThrow(/verification is required/i);
+
+    const userAfter = await new UserRepository(db).findById(unverifiedUser.id);
+    expect(userAfter?.phash).toBe(originalPhash);
+    expect(userAfter?.email_verified).toBe(0);
+    expect(await new OAuthIdentityRepository(db).findByProviderUser("github", "gh-new-id")).toBeNull();
+  });
+
+  it("checks user_ver revocation before audit writes in verifySession, purges revoked KV sessions, and debounces hijack alerts", async (): Promise<void> => {
+    const phash = await hashPassword("SessionTestPass123!", 100000);
+    const activeUser: UserRecord = {
+      id: "user-revoked-check",
+      email: "privacy@example.com",
+      email_verified: 1,
+      phash,
+      token_version: 1,
+      metadata: "{}",
+      two_factor_secret: null,
+      two_factor_enabled: 0,
+      is_locked: 0,
+      created_at: "2026-01-01 00:00:00",
+      updated_at: "2026-01-01 00:00:00",
+    };
+
+    const auditLogs: AuditEntry[] = [];
+    const { kv, store } = createMockKv();
+    const db = createMockDb({ users: [activeUser], auditLogsOut: auditLogs });
+    const env = createTestEnv({ DB: db, KV: kv });
+    const services = createRuntimeServices(env, {
+      APP_ENV: "development",
+      LOG_LEVEL: "warn",
+      APP_NAME: "Derbent",
+      BASE_URL: "http://localhost:7777",
+      ALLOW_SIGNUPS: "true",
+      ALLOW_LOGINS: "true",
+      PBKDF2_ITERATIONS: "100000",
+      AUDIT_LOG_RETENTION_DAYS: "30",
+    });
+
+    const sessionId = await services.authService.login(
+      activeUser.email,
+      "SessionTestPass123!",
+      "acme",
+      "198.51.100.1",
+      "Legit-UA",
+    );
+    expect(sessionId.requires2FA).toBe(false);
+    if (sessionId.requires2FA) {
+      return;
+    }
+
+    // Repeated UA mismatch against an active session debounces security_alert_hijack to 1 D1 insert
+    auditLogs.length = 0;
+    await expect(
+      services.authService.verifySession(sessionId.sessionId, "acme", "198.51.100.2", "Attacker-UA"),
+    ).rejects.toThrow(/client mismatch/i);
+    await expect(
+      services.authService.verifySession(sessionId.sessionId, "acme", "198.51.100.2", "Attacker-UA"),
+    ).rejects.toThrow(/client mismatch/i);
+    expect(auditLogs.filter((entry) => entry.action === "security_alert_hijack")).toHaveLength(1);
+
+    // Once user is deleted/revoked (-1 tombstone), verifySession must NOT log PII and must purge the KV session
+    auditLogs.length = 0;
+    await services.userTokenVersionRepo.markUserRevoked(activeUser.id);
+    await expect(
+      services.authService.verifySession(sessionId.sessionId, "acme", "203.0.113.55", "Different-UA"),
+    ).rejects.toThrow(/not found or locked/i);
+    expect(auditLogs).toHaveLength(0);
+    expect(store.has(`session:${sessionId.sessionId}`)).toBe(false);
+  });
+
+  it("rejects oversized JSON request bodies with 413 PAYLOAD_TOO_LARGE", async (): Promise<void> => {
+    const env = createTestEnv();
+    const oversizedPayload = JSON.stringify({
+      email: "user@example.com",
+      password: "Password123!",
+      redirect: `/${"a".repeat(20_000)}`,
+    });
+
+    const res = await app.request(
+      "http://localhost:7777/api/auth/login",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "http://localhost:7777",
+          "Sec-Fetch-Site": "same-origin",
+          "User-Agent": "Vitest-Agent",
+        },
+        body: oversizedPayload,
+      },
+      env,
+    );
+
+    expect(res.status).toBe(413);
+    const body = v.parse(ErrorResponseSchema, await res.json());
+    expect(body.error.code).toBe("PAYLOAD_TOO_LARGE");
+  });
+
+  it("blocks unclosed url(, CSS image-set(), comments, and overflow in SVG icons while allowing valid icons", (): void => {
+    expect(
+      isSafeSvg(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><linearGradient id="g"><stop offset="0%" stop-color="#000"/></linearGradient></defs><path fill="url(#g)" mask="url(#m)" d="M0 0"/></svg>',
+      ),
+    ).toBe(true);
+
+    expect(
+      isSafeSvg(
+        '<svg xmlns="http://www.w3.org/2000/svg"><path mask="url(#a), url(/api/auth/2fa/setup" d="M0 0"/></svg>',
+      ),
+    ).toBe(false);
+
+    expect(
+      isSafeSvg(
+        '<svg xmlns="http://www.w3.org/2000/svg"><path mask=\'image-set("/api/auth/2fa/setup" 1x)\' d="M0 0"/></svg>',
+      ),
+    ).toBe(false);
+
+    expect(isSafeSvg('<svg xmlns="http://www.w3.org/2000/svg" overflow="visible"><path d="M0 0"/></svg>')).toBe(false);
+
+    expect(isSafeSvg('<svg xmlns="http://www.w3.org/2000/svg"><path fill="/*comment*/red" d="M0 0"/></svg>')).toBe(
+      false,
+    );
+  });
+
+  it("requires step-up password on 2fa/disable and revokes sessions after 5 failed password attempts on 2fa/enable", async (): Promise<void> => {
+    const phash = await hashPassword("StepUpTwoFactor123!", 100000);
+    const encryptedSecret = await encryptTotpSecret("JBSWY3DPEHPK3PXP", "test-encryption-key", "user-2fa-stepup");
+    const enabledUser: UserRecord = {
+      id: "user-2fa-stepup",
+      email: "stepup@example.com",
+      email_verified: 1,
+      phash,
+      token_version: 1,
+      metadata: "{}",
+      two_factor_secret: encryptedSecret,
+      two_factor_enabled: 1,
+      is_locked: 0,
+      created_at: "2026-01-01 00:00:00",
+      updated_at: "2026-01-01 00:00:00",
+    };
+
+    const { kv } = createMockKv();
+    const db = createMockDb({ users: [enabledUser] });
+    const env = createTestEnv({ DB: db, KV: kv });
+    const services = createRuntimeServices(env, {
+      APP_ENV: "development",
+      LOG_LEVEL: "warn",
+      APP_NAME: "Derbent",
+      BASE_URL: "http://localhost:7777",
+      ALLOW_SIGNUPS: "true",
+      ALLOW_LOGINS: "true",
+      PBKDF2_ITERATIONS: "100000",
+      AUDIT_LOG_RETENTION_DAYS: "30",
+    });
+
+    const validCode = await generateHOTP("JBSWY3DPEHPK3PXP", Math.floor(Date.now() / 30000));
+
+    // Omitting currentPassword on disableTwoFactor is rejected
+    await expect(
+      services.authService.disableTwoFactor(enabledUser.id, validCode, undefined, "127.0.0.1", "Agent"),
+    ).rejects.toThrow(/current password is required/i);
+
+    // Providing correct currentPassword + valid code succeeds
+    await services.authService.disableTwoFactor(enabledUser.id, validCode, "StepUpTwoFactor123!", "127.0.0.1", "Agent");
+    expect((await new UserRepository(db).findById(enabledUser.id))?.two_factor_enabled).toBe(0);
+
+    // 5 wrong currentPassword attempts on enableTwoFactor revoke sessions via token_version increment
+    await services.authService.saveTwoFactorSetupSecret(enabledUser.id, "JBSWY3DPEHPK3PXP");
+    const versionBefore = (await new UserRepository(db).findById(enabledUser.id))?.token_version ?? 1;
+    for (let i = 0; i < 4; i++) {
+      await expect(
+        services.authService.enableTwoFactor(enabledUser.id, validCode, "WrongPassword!", "127.0.0.1", "Agent"),
+      ).rejects.toThrow(/incorrect current password/i);
+    }
+    await expect(
+      services.authService.enableTwoFactor(enabledUser.id, validCode, "WrongPassword!", "127.0.0.1", "Agent"),
+    ).rejects.toThrow(/too many failed password attempts/i);
+
+    expect(await new UserTokenVersionRepository(kv).getUserVersion(enabledUser.id)).toBe(versionBefore + 1);
+    expect(await services.authService.getTwoFactorSetupSecret(enabledUser.id)).toBeNull();
+  });
+
+  it("re-checks ALLOW_SIGNUPS on verifyEmailToken and preserves locked status on concurrent resetPassword", async (): Promise<void> => {
+    const queuedEmails: EmailQueueMessage[] = [];
+    const db = createMockDb();
+    const { kv } = createMockKv();
+    const openEnv = createTestEnv({
+      APP_ENV: "production",
+      BASE_URL: "https://derbent.example.com",
+      COOKIE_DOMAIN: ".example.com",
+      ALLOW_SIGNUPS: "true",
+      DB: db,
+      KV: kv,
+      EMAIL_QUEUE: {
+        send: async (msg: EmailQueueMessage): Promise<void> => {
+          queuedEmails.push(msg);
+        },
+      } as unknown as Queue,
+    });
+
+    const regRes = await app.request(
+      "https://derbent.example.com/api/auth/register",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://derbent.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          "User-Agent": "Browser",
+        },
+        body: JSON.stringify({
+          email: "late-verify@example.com",
+          password: "LatePassword123!",
+          confirmPassword: "LatePassword123!",
+          redirect: "/",
+        }),
+      },
+      openEnv,
+    );
+    expect(regRes.status).toBe(201);
+    const verifyToken = queuedEmails[0]?.type === "verify_email" ? queuedEmails[0].token : "";
+    const nonce = (regRes.headers.get("set-cookie") ?? "").match(/__Host-reg_verify_nonce=([^;]+)/)?.[1] ?? "";
+
+    // Admin disables signups before the user clicks the verification link
+    const closedEnv = createTestEnv({
+      APP_ENV: "production",
+      BASE_URL: "https://derbent.example.com",
+      COOKIE_DOMAIN: ".example.com",
+      ALLOW_SIGNUPS: "false",
+      DB: db,
+      KV: kv,
+    });
+
+    const verifyRes = await app.request(
+      "https://derbent.example.com/api/auth/verify-email",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://derbent.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          "User-Agent": "Browser",
+          Cookie: `__Host-reg_verify_nonce=${nonce}`,
+        },
+        body: JSON.stringify({ token: verifyToken }),
+      },
+      closedEnv,
+    );
+    expect(verifyRes.status).toBe(403);
+    expect(await new UserRepository(db).findByEmail("late-verify@example.com")).toBeNull();
+
+    // UserRepository.updatePassword with requireUnlocked=true refuses locked accounts
+    const lockedUser: UserRecord = {
+      id: "user-concurrent-lock",
+      email: "locked-race@example.com",
+      email_verified: 1,
+      phash: "old-hash",
+      token_version: 3,
+      metadata: "{}",
+      two_factor_secret: null,
+      two_factor_enabled: 0,
+      is_locked: 1,
+      created_at: "2026-01-01 00:00:00",
+      updated_at: "2026-01-01 00:00:00",
+    };
+    const lockRepo = new UserRepository(createMockDb({ users: [lockedUser] }));
+    await expect(lockRepo.updatePassword(lockedUser.id, "new-hash", true)).rejects.toThrow(/locked/i);
   });
 });

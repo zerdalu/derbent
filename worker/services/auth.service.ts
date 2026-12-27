@@ -264,6 +264,14 @@ export class AuthService {
         throw new AppError("Authentication required to link OAuth provider.", 401);
       }
 
+      if (linkUser.two_factor_enabled === 1) {
+        throw new AppError(
+          "Two-factor verification is required before linking an OAuth provider.",
+          403,
+          "TWO_FACTOR_REQUIRED",
+        );
+      }
+
       const existingIdentity = await this.oauthIdentityRepo.findByProviderUser(
         normalizedProvider,
         normalizedProviderUserId,
@@ -284,6 +292,7 @@ export class AuthService {
         );
       }
 
+      let effectiveLinkUser = linkUser;
       if (!existingIdentity) {
         try {
           await this.oauthIdentityRepo.create({
@@ -298,6 +307,9 @@ export class AuthService {
           }
           throw error;
         }
+        const newVersion = await this.userRepo.incrementTokenVersion(linkUser.id);
+        await this.userTokenVersionRepo.syncUserVersion(linkUser.id, linkUser.is_locked, newVersion);
+        effectiveLinkUser = { ...linkUser, token_version: newVersion };
         await this.auditLogRepo.log({
           action: "oauth_provider_linked",
           userId: linkUser.id,
@@ -311,7 +323,7 @@ export class AuthService {
       }
 
       return this.sessionService.handleSuccessfulAuthentication(
-        linkUser,
+        effectiveLinkUser,
         appId,
         ip,
         userAgent,
@@ -337,6 +349,18 @@ export class AuthService {
           details: appId ? { appId, method: `oauth_${normalizedProvider}` } : { method: `oauth_${normalizedProvider}` },
         });
         throw new AppError("This account has been locked. Please contact support.", 403);
+      }
+
+      if (boundUser.email_verified === 0) {
+        await this.auditLogRepo.log({
+          action: "login_failed_unverified",
+          userId: boundUser.id,
+          email: boundUser.email,
+          ip,
+          userAgent,
+          details: appId ? { appId, method: `oauth_${normalizedProvider}` } : { method: `oauth_${normalizedProvider}` },
+        });
+        throw new AppError("Email verification is required.", 403, "EMAIL_NOT_VERIFIED");
       }
 
       if (boundIdentity.email !== normalizedEmail) {
@@ -414,29 +438,17 @@ export class AuthService {
       throw new AppError("This account has been locked. Please contact support.", 403);
     }
 
-    // Legacy unverified password row: replace untrusted password hash and bind OAuth identity
+    // Never silently overwrite or auto-link an existing account whose email has been marked unverified
     if (user.email_verified === 0) {
-      const newVersion = await this.userRepo.verifyEmail(user.id, `OAUTH:${normalizedProvider.toUpperCase()}`);
-      if (newVersion !== null) {
-        await this.userTokenVersionRepo.syncUserVersion(user.id, user.is_locked, newVersion);
-      }
-      await this.oauthIdentityRepo.create({
-        provider: normalizedProvider,
-        providerUserId: normalizedProviderUserId,
+      await this.auditLogRepo.log({
+        action: "oauth_auto_link_blocked",
         userId: user.id,
-        email: normalizedEmail,
-      });
-      const refreshedUser = await this.userRepo.findById(user.id);
-      if (!refreshedUser) {
-        throw new AppError("Failed to sync user", 500);
-      }
-      return this.sessionService.handleSuccessfulAuthentication(
-        refreshedUser,
-        appId,
+        email: user.email,
         ip,
         userAgent,
-        `oauth_${normalizedProvider}`,
-      );
+        details: { provider: normalizedProvider, reason: "email_not_verified" },
+      });
+      throw new AppError("Email verification is required.", 403, "EMAIL_NOT_VERIFIED");
     }
 
     // One-time migration backfill ONLY for legacy OAuth-only accounts created by the SAME provider
@@ -543,7 +555,7 @@ export class AuthService {
       );
     } else {
       // Store pending registration exclusively in auth_tokens so no unverified users row can be squatted
-      await this.tokenRepo.savePendingRegistrationToken(token, normalizedEmail, phash, browserNonceHash, 900);
+      await this.tokenRepo.savePendingRegistrationToken(token, normalizedEmail, phash, browserNonceHash, appId, 900);
     }
 
     try {
@@ -590,6 +602,11 @@ export class AuthService {
         details: { reason: "invalid_token" },
       });
       throw new AppError("Verification link is invalid or has expired.", 400);
+    }
+
+    // Re-check signup availability before consuming a pending registration token
+    if (tokenData.kind === "pending_registration") {
+      await this.assertSignupsAllowed(tokenData.appId);
     }
 
     const hasExpectedNonce = Boolean(tokenData.browserNonceHash);
@@ -639,9 +656,9 @@ export class AuthService {
           throw new AppError("Verification link is invalid or has expired.", 400);
         }
 
-        const newVersion = await this.userRepo.verifyEmail(existing.id, finalPhash);
+        const newVersion = await this.userRepo.verifyEmail(existing.id, finalPhash, true);
         if (newVersion !== null) {
-          await this.userTokenVersionRepo.syncUserVersion(existing.id, existing.is_locked, newVersion);
+          await this.userTokenVersionRepo.syncUserVersion(existing.id, 0, newVersion);
         }
         await this.auditLogRepo.log({
           action: "email_verified",
@@ -702,9 +719,9 @@ export class AuthService {
     }
 
     const legacyFinalPhash = isSameBrowser && newPassword === undefined ? consumed.pendingPhash : chosenPhash;
-    const newVersion = await this.userRepo.verifyEmail(user.id, legacyFinalPhash);
+    const newVersion = await this.userRepo.verifyEmail(user.id, legacyFinalPhash, true);
     if (newVersion !== null) {
-      await this.userTokenVersionRepo.syncUserVersion(user.id, user.is_locked, newVersion);
+      await this.userTokenVersionRepo.syncUserVersion(user.id, 0, newVersion);
     }
 
     await this.auditLogRepo.log({
@@ -804,11 +821,21 @@ export class AuthService {
   disableTwoFactor(
     userId: string,
     code: string,
+    currentPassword?: string,
     ip?: string,
     userAgent?: string,
     activeSessionId?: string,
+    sessionCreatedAt?: number,
   ): Promise<TwoFactorMutationResult> {
-    return this.twoFactorService.disableTwoFactor(userId, code, ip, userAgent, activeSessionId);
+    return this.twoFactorService.disableTwoFactor(
+      userId,
+      code,
+      currentPassword,
+      ip,
+      userAgent,
+      activeSessionId,
+      sessionCreatedAt,
+    );
   }
 
   getTwoFactorSetupSecret(userId: string): Promise<string | null> {

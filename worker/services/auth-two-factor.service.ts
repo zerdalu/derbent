@@ -12,8 +12,9 @@ import { decryptTotpSecret, encryptTotpSecret, hashSessionRef } from "@worker/ut
 import { verifyTOTP } from "@worker/utils/totp";
 
 const MAX_2FA_TOKEN_ATTEMPTS = 5;
+const MAX_PASSWORD_STEPUP_ATTEMPTS = 5;
 const MAX_SESSION_AGE_MS = 86400 * 1000;
-const MAX_OAUTH_2FA_ENROLL_SESSION_AGE_MS = 15 * 60 * 1000;
+const MAX_OAUTH_2FA_REAUTH_SESSION_AGE_MS = 15 * 60 * 1000;
 
 export class AuthTwoFactorService {
   private readonly userRepo: UserRepository;
@@ -225,6 +226,77 @@ export class AuthTwoFactorService {
     return { requires2FA: false, sessionId };
   }
 
+  /**
+   * Enforces step-up re-authentication (currentPassword for password accounts, or a fresh
+   * session for OAuth-only accounts) with dedicated password brute-force lockout + session revocation.
+   */
+  private async enforceStepUpReauth(
+    user: UserRecord,
+    action: "enable" | "disable",
+    currentPassword: string | undefined,
+    sessionCreatedAt: number | undefined,
+    ip: string | undefined,
+    userAgent: string | undefined,
+  ): Promise<void> {
+    const hasPassword = !user.phash.startsWith("OAUTH:");
+    if (!hasPassword) {
+      if (sessionCreatedAt === undefined || Date.now() - sessionCreatedAt > MAX_OAUTH_2FA_REAUTH_SESSION_AGE_MS) {
+        throw new AppError(
+          `Please sign in again before ${action === "enable" ? "enabling" : "disabling"} two-factor authentication.`,
+          401,
+          "REAUTH_REQUIRED",
+        );
+      }
+      return;
+    }
+
+    if (!currentPassword) {
+      throw new AppError(
+        `Current password is required to ${action === "enable" ? "enable" : "disable"} two-factor authentication.`,
+        400,
+      );
+    }
+
+    const priorPwdAttempts = await this.tokenRepo.getPasswordChangeAttempts(user.id);
+    if (priorPwdAttempts >= MAX_PASSWORD_STEPUP_ATTEMPTS) {
+      if (action === "enable") {
+        await this.tokenRepo.deleteTwoFactorSetupSecret(user.id);
+      }
+      throw new AppError("Too many failed password attempts. Please sign in again.", 429);
+    }
+
+    const pwdAttempts = await this.tokenRepo.incrementPasswordChangeAttempts(user.id, 900);
+    if (pwdAttempts > MAX_PASSWORD_STEPUP_ATTEMPTS) {
+      if (action === "enable") {
+        await this.tokenRepo.deleteTwoFactorSetupSecret(user.id);
+      }
+      throw new AppError("Too many failed password attempts. Please sign in again.", 429);
+    }
+
+    const isPasswordValid = await this.passwordService.verifyPasswordSafe(currentPassword, user);
+    if (!isPasswordValid) {
+      await this.auditLogRepo.log({
+        action: action === "enable" ? "2fa_enable_failed" : "2fa_disable_failed",
+        userId: user.id,
+        email: user.email,
+        ip,
+        userAgent,
+        details: { reason: "invalid_current_password", attempts: pwdAttempts },
+      });
+      if (pwdAttempts >= MAX_PASSWORD_STEPUP_ATTEMPTS) {
+        if (action === "enable") {
+          await this.tokenRepo.deleteTwoFactorSetupSecret(user.id);
+        }
+        const newVersion = await this.userRepo.incrementTokenVersion(user.id);
+        await this.userTokenVersionRepo.syncUserVersion(user.id, user.is_locked, newVersion);
+        throw new AppError("Too many failed password attempts. Please sign in again.", 429);
+      }
+      throw new AppError("Incorrect current password.", 400);
+    }
+
+    await this.tokenRepo.clearPasswordChangeAttempts(user.id);
+  }
+
   async enableTwoFactor(
     userId: string,
     code: string,
@@ -248,19 +320,12 @@ export class AuthTwoFactorService {
       throw new AppError("Two-Factor Authentication is already enabled.", 400);
     }
 
-    const hasPassword = !user.phash.startsWith("OAUTH:");
-    if (hasPassword) {
-      if (!currentPassword) {
-        throw new AppError("Current password is required to enable two-factor authentication.", 400);
-      }
-    } else if (sessionCreatedAt === undefined || Date.now() - sessionCreatedAt > MAX_OAUTH_2FA_ENROLL_SESSION_AGE_MS) {
-      throw new AppError("Please sign in again before enabling two-factor authentication.", 401, "REAUTH_REQUIRED");
-    }
-
     const secret = await this.tokenRepo.getTwoFactorSetupSecret(userId);
     if (!secret) {
       throw new AppError("Setup session expired. Please try again.", 400);
     }
+
+    await this.enforceStepUpReauth(user, "enable", currentPassword, sessionCreatedAt, ip, userAgent);
 
     const priorAttempts = await this.tokenRepo.getTotpActionAttempts(userId);
     if (priorAttempts >= MAX_2FA_TOKEN_ATTEMPTS) {
@@ -272,25 +337,6 @@ export class AuthTwoFactorService {
     if (attempts > MAX_2FA_TOKEN_ATTEMPTS) {
       await this.tokenRepo.deleteTwoFactorSetupSecret(userId);
       throw new AppError("Too many failed verification attempts. Please try again in 5 minutes.", 429);
-    }
-
-    if (hasPassword) {
-      const isPasswordValid = await this.passwordService.verifyPasswordSafe(currentPassword ?? "", user);
-      if (!isPasswordValid) {
-        await this.auditLogRepo.log({
-          action: "2fa_enable_failed",
-          userId,
-          email: user.email,
-          ip,
-          userAgent,
-          details: { reason: "invalid_current_password", attempts },
-        });
-        if (attempts >= MAX_2FA_TOKEN_ATTEMPTS) {
-          await this.tokenRepo.deleteTwoFactorSetupSecret(userId);
-          throw new AppError("Too many failed verification attempts. Setup session has been reset.", 429);
-        }
-        throw new AppError("Incorrect current password.", 400);
-      }
     }
 
     const isValid = await verifyTOTP(secret, code);
@@ -327,9 +373,11 @@ export class AuthTwoFactorService {
   async disableTwoFactor(
     userId: string,
     code: string,
+    currentPassword?: string,
     ip?: string,
     userAgent?: string,
     activeSessionId?: string,
+    sessionCreatedAt?: number,
   ): Promise<TwoFactorMutationResult> {
     const user = await this.userRepo.findById(userId);
     if (!user || user.two_factor_enabled === 0 || !user.two_factor_secret) {
@@ -339,6 +387,8 @@ export class AuthTwoFactorService {
     if (user.is_locked === 1) {
       throw new AppError("This account has been locked. Please contact support.", 403);
     }
+
+    await this.enforceStepUpReauth(user, "disable", currentPassword, sessionCreatedAt, ip, userAgent);
 
     const priorAttempts = await this.tokenRepo.getTotpActionAttempts(userId);
     if (priorAttempts >= MAX_2FA_TOKEN_ATTEMPTS) {

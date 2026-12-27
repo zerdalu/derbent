@@ -33,8 +33,8 @@ All JSON API endpoints return the `ApiResponse<T>` envelope:
 | `/api/auth/magic-link/preview`          | `POST` | Preview masked target account email for a magic link token without consuming it        |
 | `/api/auth/magic-link/verify`           | `POST` | Sign in with one-time magic link token                                                 |
 | `/api/auth/2fa/setup`                   | `GET`  | Check 2FA status or generate setup secret & `otpauthUrl`                               |
-| `/api/auth/2fa/enable`                  | `POST` | Confirm TOTP code and enable 2FA                                                       |
-| `/api/auth/2fa/disable`                 | `POST` | Confirm TOTP code and disable 2FA                                                      |
+| `/api/auth/2fa/enable`                  | `POST` | Confirm password/re-auth and TOTP code to enable 2FA                                   |
+| `/api/auth/2fa/disable`                 | `POST` | Confirm password/re-auth and TOTP code to disable 2FA                                  |
 | `/api/auth/2fa/verify`                  | `POST` | Complete 2FA challenge during sign-in using `HttpOnly` challenge cookie                |
 | `/auth/github`, `/auth/github/callback` | `GET`  | GitHub OAuth flow                                                                      |
 | `/auth/google`, `/auth/google/callback` | `GET`  | Google OAuth flow                                                                      |

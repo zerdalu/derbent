@@ -11,7 +11,7 @@ import {
 import type { ApiResponse } from "@shared/types/api-response";
 import { parsePositiveInt, validationError } from "@worker/handlers/http.utils";
 import type { HonoEnv } from "@worker/types/hono-env";
-import { getAdminActorInfo, handleApiError, readJsonBody } from "@worker/utils/runtime";
+import { DEFAULT_ADMIN_JSON_MAX_BYTES, getAdminActorInfo, handleApiError, readJsonBody } from "@worker/utils/runtime";
 import type { Context } from "hono";
 import * as v from "valibot";
 
@@ -55,7 +55,7 @@ export class AdminHandler {
     }
 
     try {
-      const body = await readJsonBody(c);
+      const body = await readJsonBody(c, DEFAULT_ADMIN_JSON_MAX_BYTES);
       const result = v.safeParse(AdminUpdateSettingsSchema, body);
       if (!result.success) {
         return validationError(c, result.issues[0]?.message ?? "Validation failed.");
@@ -149,7 +149,7 @@ export class AdminHandler {
 
   static async createApp(c: Context<HonoEnv>): Promise<Response> {
     try {
-      const body = await readJsonBody(c);
+      const body = await readJsonBody(c, DEFAULT_ADMIN_JSON_MAX_BYTES);
       const result = v.safeParse(AdminCreateAppSchema, body);
       if (!result.success) {
         return validationError(c, result.issues[0]?.message ?? "Validation failed.");
@@ -187,7 +187,7 @@ export class AdminHandler {
     }
 
     try {
-      const body = await readJsonBody(c);
+      const body = await readJsonBody(c, DEFAULT_ADMIN_JSON_MAX_BYTES);
       const result = v.safeParse(AdminUpdateAppSchema, body);
       if (!result.success) {
         return validationError(c, result.issues[0]?.message ?? "Validation failed.");

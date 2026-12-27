@@ -1,5 +1,5 @@
 import {
-  TwoFactorCodeInputSchema,
+  TwoFactorDisableInputSchema,
   TwoFactorEnableInputSchema,
   TwoFactorVerifyInputSchema,
   type RedirectResultData,
@@ -132,7 +132,7 @@ export class AuthTwoFactorHandler {
       }
 
       const body = await readJsonBody(c);
-      const result = v.safeParse(TwoFactorCodeInputSchema, body);
+      const result = v.safeParse(TwoFactorDisableInputSchema, body);
       if (!result.success) {
         return validationError(c, result.issues[0]?.message ?? "A 6-digit code is required.");
       }
@@ -141,7 +141,15 @@ export class AuthTwoFactorHandler {
       const { ip, userAgent } = getClientInfo(c);
       const mutation = await c
         .get("authService")
-        .disableTwoFactor(active.session.userId, result.output.code, ip, userAgent, active.sessionId);
+        .disableTwoFactor(
+          active.session.userId,
+          result.output.code,
+          result.output.currentPassword,
+          ip,
+          userAgent,
+          active.sessionId,
+          active.session.createdAt,
+        );
 
       if (mutation.rotatedSessionId) {
         setCookie(

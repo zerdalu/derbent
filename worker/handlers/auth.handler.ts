@@ -192,10 +192,15 @@ export class AuthHandler {
         .get("authService")
         .register(result.output.email, result.output.password, resolved.appId, resolved.redirect, ip, userAgent);
 
-      if (registerResult.browserNonce) {
-        const nonceCookieName = resolveHostCookieName(REG_VERIFY_NONCE_COOKIE_BASE, config);
-        setCookie(c, nonceCookieName, registerResult.browserNonce, buildHostCookieOptions(config, 900));
-      }
+      // Always emit a nonce cookie (using a non-persisted random decoy when no token was created)
+      // so Set-Cookie response headers cannot be used as an account enumeration oracle.
+      const nonceCookieName = resolveHostCookieName(REG_VERIFY_NONCE_COOKIE_BASE, config);
+      setCookie(
+        c,
+        nonceCookieName,
+        registerResult.browserNonce ?? crypto.randomUUID(),
+        buildHostCookieOptions(config, 900),
+      );
 
       const response: ApiResponse<RedirectResultData> = {
         success: true,

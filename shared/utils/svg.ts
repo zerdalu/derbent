@@ -73,7 +73,6 @@ const ALLOWED_SVG_ATTRIBUTES = new Set([
   "color",
   "display",
   "visibility",
-  "overflow",
   "shape-rendering",
   "aria-hidden",
   "aria-label",
@@ -110,32 +109,56 @@ function stripControlAndWhitespace(input: string): string {
   return out;
 }
 
+const LOCAL_FRAGMENT_URL_EXACT_REGEX = /^url\(\s*['"]?#[a-zA-Z0-9_.-]+['"]?\s*\)$/i;
+const SAFE_PAINT_URL_WITH_FALLBACK_REGEX =
+  /^url\(\s*['"]?#[a-zA-Z0-9_.-]+['"]?\s*\)(?:\s+(?:none|currentcolor|transparent|[a-z]{3,20}|#[0-9a-f]{3,8}|rgba?\([0-9.,%\s/]+\)|hsla?\([0-9.,%\s/a-z]+\)))?$/i;
+
+const FORBIDDEN_CSS_TOKENS = [
+  "javascript:",
+  "vbscript:",
+  "data:",
+  "image-set(",
+  "cross-fade(",
+  "element(",
+  "expression(",
+  "src(",
+  "@import",
+  "behavior:",
+  "-moz-binding",
+] as const;
+
 function hasUnsafeAttributeValue(attrName: string, rawValue: string): boolean {
-  // Disallow character entity references and CSS backslash escapes in non-label SVG attributes
-  // to prevent entity-encoded or CSS-escaped url()/scheme smuggling
-  if (attrName !== "aria-label" && (rawValue.includes("&") || rawValue.includes("\\"))) {
+  // Disallow character entity references, CSS backslash escapes, and CSS comments in non-label SVG attributes
+  // to prevent entity-encoded, CSS-escaped, or comment-split url()/scheme smuggling
+  if (attrName !== "aria-label" && (rawValue.includes("&") || rawValue.includes("\\") || rawValue.includes("/*"))) {
     return true;
   }
 
   const decodedValue = decodeNumericEntities(rawValue);
   const normalized = stripControlAndWhitespace(decodedValue).toLowerCase();
 
-  if (normalized.includes("javascript:") || normalized.includes("vbscript:") || normalized.includes("data:")) {
-    return true;
-  }
-
-  // Only allow local fragment references in url(#...)
-  const urlMatches = decodedValue.match(/url\([^)]*\)/gi);
-  if (urlMatches) {
-    for (const match of urlMatches) {
-      if (!/^url\(\s*['"]?#[a-zA-Z0-9_.-]+['"]?\s*\)$/i.test(match.trim())) {
-        return true;
-      }
+  for (const token of FORBIDDEN_CSS_TOKENS) {
+    if (normalized.includes(token)) {
+      return true;
     }
   }
 
-  if (normalized.includes("url(") && (!urlMatches || urlMatches.length === 0)) {
-    return true;
+  // Strictly allow only local fragment references or 'none' for mask and clip-path
+  if (attrName === "mask" || attrName === "clip-path") {
+    const trimmed = decodedValue.trim();
+    if (trimmed.toLowerCase() === "none") {
+      return false;
+    }
+    return !LOCAL_FRAGMENT_URL_EXACT_REGEX.test(trimmed);
+  }
+
+  // Paint attributes (fill/stroke) may use a single local fragment url(#id) with optional color fallback;
+  // no other attributes may contain url( at all (prevents unclosed trailing url( bypasses)
+  if (normalized.includes("url(")) {
+    if (attrName !== "fill" && attrName !== "stroke") {
+      return true;
+    }
+    return !SAFE_PAINT_URL_WITH_FALLBACK_REGEX.test(decodedValue.trim());
   }
 
   return false;

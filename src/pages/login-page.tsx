@@ -35,6 +35,8 @@ function resolveQueryError(errorParam: string | null): string | null {
       return "Logins are currently disabled.";
     case "account_conflict":
       return "An account with this email already exists. Please sign in with your password or original sign-in method.";
+    case "email_not_verified":
+      return "Email verification is required before signing in.";
     default:
       return null;
   }

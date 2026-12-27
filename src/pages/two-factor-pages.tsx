@@ -6,7 +6,7 @@ import { ShieldCheckIcon } from "@phosphor-icons/react";
 import {
   RedirectResultDataSchema,
   SuccessMessageDataSchema,
-  TwoFactorCodeInputSchema,
+  TwoFactorDisableInputSchema,
   TwoFactorEnableInputSchema,
   TwoFactorSetupStateDataSchema,
   TwoFactorVerifyInputSchema,
@@ -192,7 +192,16 @@ export function TwoFactorSetupPage(): ReactElement {
 
   const submitDisable = async (): Promise<void> => {
     setSubmitError(null);
-    const parsed = v.safeParse(TwoFactorCodeInputSchema, { code });
+    const requiresPassword = setupState?.hasPassword !== false;
+    if (requiresPassword && currentPassword.length === 0) {
+      setSubmitError("Current password is required to disable two-factor authentication.");
+      return;
+    }
+
+    const parsed = v.safeParse(TwoFactorDisableInputSchema, {
+      code,
+      ...(requiresPassword ? { currentPassword } : {}),
+    });
     if (!parsed.success) {
       setSubmitError(parsed.issues[0]?.message ?? "Please enter a valid 6-digit code.");
       return;
@@ -311,6 +320,24 @@ export function TwoFactorSetupPage(): ReactElement {
           </div>
 
           <form onSubmit={handleDisableSubmit} className="flex flex-col gap-4">
+            {setupState.hasPassword !== false ? (
+              <Field>
+                <FieldLabel htmlFor="twofa-disable-password">Current Password</FieldLabel>
+                <Input
+                  id="twofa-disable-password"
+                  type="password"
+                  autoComplete="current-password"
+                  placeholder="••••••••"
+                  value={currentPassword}
+                  onChange={(event) => {
+                    setCurrentPassword(event.target.value);
+                  }}
+                  maxLength={128}
+                  required
+                />
+              </Field>
+            ) : null}
+
             <Field>
               <FieldLabel htmlFor="twofa-disable-code">Enter an authenticator code to disable 2FA</FieldLabel>
               <Input

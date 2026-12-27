@@ -1,3 +1,4 @@
+import { AppError } from "@worker/types/errors";
 import type { UserRecord } from "@worker/types/models";
 
 function escapeLikePattern(raw: string): string {
@@ -37,25 +38,28 @@ export class UserRepository {
    * Marks an account email as verified, optionally applying a new password hash
    * and incrementing token_version atomically.
    */
-  async verifyEmail(userId: string, pendingPhash?: string): Promise<number | null> {
+  async verifyEmail(userId: string, pendingPhash?: string, requireUnlocked = false): Promise<number | null> {
     if (pendingPhash !== undefined) {
-      const result = await this.db
-        .prepare(
-          "UPDATE users SET phash = ?, email_verified = 1, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING token_version",
-        )
-        .bind(pendingPhash, userId)
-        .first<{ token_version: number }>();
+      const sql = requireUnlocked
+        ? "UPDATE users SET phash = ?, email_verified = 1, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND is_locked = 0 RETURNING token_version"
+        : "UPDATE users SET phash = ?, email_verified = 1, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING token_version";
+      const result = await this.db.prepare(sql).bind(pendingPhash, userId).first<{ token_version: number }>();
 
       if (!result) {
-        throw new Error("User not found during verification password update");
+        throw requireUnlocked
+          ? new AppError("This account has been locked. Please contact support.", 403)
+          : new Error("User not found during verification password update");
       }
       return result.token_version;
     }
 
-    await this.db
-      .prepare("UPDATE users SET email_verified = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-      .bind(userId)
-      .run();
+    const sql = requireUnlocked
+      ? "UPDATE users SET email_verified = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND is_locked = 0"
+      : "UPDATE users SET email_verified = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?";
+    const runResult = await this.db.prepare(sql).bind(userId).run();
+    if (requireUnlocked && runResult.meta.changes === 0) {
+      throw new AppError("This account has been locked. Please contact support.", 403);
+    }
     return null;
   }
 
@@ -103,16 +107,16 @@ export class UserRepository {
     return result.token_version;
   }
 
-  async updatePassword(userId: string, phash: string): Promise<number> {
-    const result = await this.db
-      .prepare(
-        "UPDATE users SET phash = ?, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING token_version",
-      )
-      .bind(phash, userId)
-      .first<{ token_version: number }>();
+  async updatePassword(userId: string, phash: string, requireUnlocked = false): Promise<number> {
+    const sql = requireUnlocked
+      ? "UPDATE users SET phash = ?, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND is_locked = 0 RETURNING token_version"
+      : "UPDATE users SET phash = ?, token_version = token_version + 1, updated_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING token_version";
+    const result = await this.db.prepare(sql).bind(phash, userId).first<{ token_version: number }>();
 
     if (!result) {
-      throw new Error("User not found during password update");
+      throw requireUnlocked
+        ? new AppError("This account has been locked. Please contact support.", 403)
+        : new Error("User not found during password update");
     }
     return result.token_version;
   }

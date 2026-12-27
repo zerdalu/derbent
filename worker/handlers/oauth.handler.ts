@@ -1,4 +1,3 @@
-import { getActiveSession } from "@worker/handlers/http.utils";
 import { AppError } from "@worker/types/errors";
 import type { HonoEnv } from "@worker/types/hono-env";
 import {
@@ -108,6 +107,9 @@ function resolveOAuthErrorCode(error: unknown, provider: "github" | "google"): s
     if (error.status === 409) {
       return "account_conflict";
     }
+    if (error.code === "EMAIL_NOT_VERIFIED") {
+      return "email_not_verified";
+    }
     if (error.status === 403) {
       const lower = error.message.toLowerCase();
       if (lower.includes("locked")) {
@@ -137,13 +139,9 @@ export class OAuthHandler {
       return c.redirect(`/login?${buildRedirectQuery(resolved.redirect, resolved.appId, "github_not_configured")}`);
     }
 
-    let linkUserId: string | null = null;
+    // OAuth provider linking must never be initiated via CSRF-exposed GET navigations
     if (c.req.query("intent") === "link") {
-      const active = await getActiveSession(c);
-      if (!active) {
-        return c.redirect(`/login?${buildRedirectQuery(resolved.redirect, resolved.appId, "github_failed")}`);
-      }
-      linkUserId = active.session.userId;
+      return c.redirect(`/login?${buildRedirectQuery(resolved.redirect, resolved.appId, "github_failed")}`);
     }
 
     const cookieToken = crypto.randomUUID();
@@ -159,7 +157,7 @@ export class OAuthHandler {
         codeVerifier,
         appId: resolved.appId,
         redirect: resolved.redirect,
-        linkUserId,
+        linkUserId: null,
       },
       600,
     );
@@ -226,10 +224,7 @@ export class OAuthHandler {
     }
 
     if (storedState.linkUserId !== null) {
-      const active = await getActiveSession(c);
-      if (!active || active.session.userId !== storedState.linkUserId) {
-        return c.redirect(`/login?${buildRedirectQuery(redirect, appId, "github_failed")}`);
-      }
+      return c.redirect(`/login?${buildRedirectQuery(redirect, appId, "github_failed")}`);
     }
 
     try {
@@ -299,15 +294,7 @@ export class OAuthHandler {
 
       const loginResult = await c
         .get("authService")
-        .loginWithOAuth(
-          verifiedPrimary.email,
-          "github",
-          String(userResult.output.id),
-          appId,
-          ip,
-          userAgent,
-          storedState.linkUserId,
-        );
+        .loginWithOAuth(verifiedPrimary.email, "github", String(userResult.output.id), appId, ip, userAgent, null);
 
       if (loginResult.requires2FA) {
         const challengeCookieName = resolveHostCookieName(TWO_FACTOR_CHALLENGE_COOKIE_BASE, config);
@@ -342,13 +329,9 @@ export class OAuthHandler {
       return c.redirect(`/login?${buildRedirectQuery(resolved.redirect, resolved.appId, "google_not_configured")}`);
     }
 
-    let linkUserId: string | null = null;
+    // OAuth provider linking must never be initiated via CSRF-exposed GET navigations
     if (c.req.query("intent") === "link") {
-      const active = await getActiveSession(c);
-      if (!active) {
-        return c.redirect(`/login?${buildRedirectQuery(resolved.redirect, resolved.appId, "google_failed")}`);
-      }
-      linkUserId = active.session.userId;
+      return c.redirect(`/login?${buildRedirectQuery(resolved.redirect, resolved.appId, "google_failed")}`);
     }
 
     const cookieToken = crypto.randomUUID();
@@ -364,7 +347,7 @@ export class OAuthHandler {
         codeVerifier,
         appId: resolved.appId,
         redirect: resolved.redirect,
-        linkUserId,
+        linkUserId: null,
       },
       600,
     );
@@ -432,10 +415,7 @@ export class OAuthHandler {
     }
 
     if (storedState.linkUserId !== null) {
-      const active = await getActiveSession(c);
-      if (!active || active.session.userId !== storedState.linkUserId) {
-        return c.redirect(`/login?${buildRedirectQuery(redirect, appId, "google_failed")}`);
-      }
+      return c.redirect(`/login?${buildRedirectQuery(redirect, appId, "google_failed")}`);
     }
 
     try {
@@ -485,15 +465,7 @@ export class OAuthHandler {
 
       const loginResult = await c
         .get("authService")
-        .loginWithOAuth(
-          userResult.output.email,
-          "google",
-          userResult.output.sub,
-          appId,
-          ip,
-          userAgent,
-          storedState.linkUserId,
-        );
+        .loginWithOAuth(userResult.output.email, "google", userResult.output.sub, appId, ip, userAgent, null);
 
       if (loginResult.requires2FA) {
         const challengeCookieName = resolveHostCookieName(TWO_FACTOR_CHALLENGE_COOKIE_BASE, config);

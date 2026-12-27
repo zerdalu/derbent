@@ -134,6 +134,36 @@ export class AuthSessionService {
       throw new AppError("Session expired", 401);
     }
 
+    // Verify user revocation/deletion state BEFORE any D1 audit writes or app-policy checks
+    // so deleted/revoked sessions are lazily purged and can never resurrect PII in audit_logs.
+    let currentVersion = await this.userTokenVersionRepo.getUserVersion(session.userId);
+    if (currentVersion !== null && currentVersion < 0) {
+      await this.sessionRepo.delete(sessionId);
+      throw new AppError("User not found or locked", 401);
+    }
+
+    if (currentVersion === null) {
+      const user = await this.userRepo.findById(session.userId);
+      if (!user || user.is_locked === 1) {
+        await Promise.all([
+          this.userTokenVersionRepo.markUserRevoked(session.userId),
+          this.sessionRepo.delete(sessionId),
+        ]);
+        throw new AppError("User not found or locked", 401);
+      }
+      if (user.email_verified === 0) {
+        await this.sessionRepo.delete(sessionId);
+        throw new AppError("Email verification is required", 401);
+      }
+      currentVersion = user.token_version;
+      await this.userTokenVersionRepo.setUserVersion(user.id, currentVersion);
+    }
+
+    if (session.tokenVersion !== currentVersion) {
+      await this.sessionRepo.delete(sessionId);
+      throw new AppError("Session expired (Revoked)", 401);
+    }
+
     if (!options?.allowDisabledApp) {
       if (!this.globalAllowLogins) {
         throw new AppError("Logins are currently disabled.", 403);
@@ -149,21 +179,25 @@ export class AuthSessionService {
 
     const normalizedUa = currentUserAgent?.trim() ?? "";
     if (!normalizedUa || session.userAgent !== normalizedUa) {
-      await this.auditLogRepo.log({
-        action: "security_alert_hijack",
-        userId: session.userId,
-        email: session.email,
-        ip: currentIp,
-        userAgent: normalizedUa || undefined,
-        details: { reason: "user_agent_mismatch", expected: session.userAgent },
-      });
+      const sessionRef = await hashSessionRef(sessionId);
+      const shouldLogHijack = await this.tokenRepo.tryAcquireHijackAlertNotice(sessionRef, normalizedUa || "missing");
+      if (shouldLogHijack) {
+        await this.auditLogRepo.log({
+          action: "security_alert_hijack",
+          userId: session.userId,
+          email: session.email,
+          ip: currentIp,
+          userAgent: normalizedUa || undefined,
+          details: { reason: "user_agent_mismatch", expected: session.userAgent },
+        });
+      }
       throw new AppError("Session invalid (Client Mismatch)", 401);
     }
 
     if (currentIp && session.ip !== currentIp) {
       const sessionRef = await hashSessionRef(sessionId);
-      const alreadyLogged = await this.tokenRepo.hasLoggedIpChangeNotice(sessionRef, currentIp);
-      if (!alreadyLogged) {
+      const shouldLogIpChange = await this.tokenRepo.tryAcquireIpChangeNotice(sessionRef, currentIp);
+      if (shouldLogIpChange) {
         await this.auditLogRepo.log({
           action: "security_notice_ip_changed",
           userId: session.userId,
@@ -172,27 +206,7 @@ export class AuthSessionService {
           userAgent: currentUserAgent,
           details: { sessionRef, sessionIp: session.ip, currentIp },
         });
-        await this.tokenRepo.markIpChangeNoticeLogged(sessionRef, currentIp);
       }
-    }
-
-    let currentVersion = await this.userTokenVersionRepo.getUserVersion(session.userId);
-    if (currentVersion !== null && currentVersion < 0) {
-      throw new AppError("User not found or locked", 401);
-    }
-
-    if (currentVersion === null) {
-      const user = await this.userRepo.findById(session.userId);
-      if (!user || user.is_locked === 1) {
-        await this.userTokenVersionRepo.markUserRevoked(session.userId);
-        throw new AppError("User not found or locked", 401);
-      }
-      currentVersion = user.token_version;
-      await this.userTokenVersionRepo.setUserVersion(user.id, currentVersion);
-    }
-
-    if (session.tokenVersion !== currentVersion) {
-      throw new AppError("Session expired (Revoked)", 401);
     }
 
     return session;

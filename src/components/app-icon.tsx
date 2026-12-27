@@ -62,7 +62,7 @@ export function AppIcon({ iconSvg, className }: AppIconProps): ReactElement {
   return (
     <span
       aria-hidden="true"
-      className={cn("inline-flex shrink-0 items-center justify-center [&>svg]:size-full", className)}
+      className={cn("inline-flex shrink-0 items-center justify-center overflow-hidden [&>svg]:size-full", className)}
       dangerouslySetInnerHTML={{ __html: namespacedSvg }}
     />
   );

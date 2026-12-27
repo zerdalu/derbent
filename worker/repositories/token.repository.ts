@@ -15,6 +15,7 @@ const PendingRegistrationTokenSchema = v.object({
   email: v.string(),
   phash: v.string(),
   browserNonceHash: v.string(),
+  appId: v.optional(v.nullable(v.string()), null),
 });
 
 const LegacyVerifyTokenSchema = v.object({
@@ -253,6 +254,7 @@ export class TokenRepository {
     email: string,
     phash: string,
     browserNonceHash: string,
+    appId: string | null = null,
     ttlSeconds = 900,
   ): Promise<void> {
     const key = await this.getHashedTokenKey("verify_email", token);
@@ -261,6 +263,7 @@ export class TokenRepository {
       email: email.trim().toLowerCase(),
       phash,
       browserNonceHash,
+      appId,
     };
     await this.putToken(key, JSON.stringify(payload), ttlSeconds);
   }
@@ -393,6 +396,16 @@ export class TokenRepository {
 
   async releaseMagicLinkCooldown(userId: string): Promise<void> {
     await this.deleteToken(`magic_link_cd:${userId}`);
+  }
+
+  async tryAcquireIpChangeNotice(sessionRef: string, ip: string, ttlSeconds = 86400): Promise<boolean> {
+    const normalizedIp = normalizeRateLimitIp(ip);
+    return this.tryAcquireCooldown(`ip_notice:${sessionRef}:${normalizedIp}`, ttlSeconds);
+  }
+
+  async tryAcquireHijackAlertNotice(sessionRef: string, userAgent: string, ttlSeconds = 300): Promise<boolean> {
+    const uaDigest = await hashToken(userAgent);
+    return this.tryAcquireCooldown(`hijack_notice:${sessionRef}:${uaDigest}`, ttlSeconds);
   }
 
   async hasLoggedIpChangeNotice(sessionId: string, ip: string): Promise<boolean> {
