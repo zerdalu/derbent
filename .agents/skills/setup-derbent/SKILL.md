@@ -170,7 +170,7 @@ Ask the user before mutating production, then run:
 
 Summarize clearly for the user:
 
-1. **Production secrets:** If deployed with `--bootstrap-secrets`, update real secrets via `cf workers secrets bulk-edit --worker <workerName> --secrets @<file>` (full runbook in [docs/SECRETS.md](../../../docs/SECRETS.md)).
+1. **Production secrets:** If deployed with `--bootstrap-secrets`, update real secrets via `cf workers secrets bulk-edit --worker <workerName> --file <file>` or per-secret `read -rsp` + `cf workers secrets update` (full runbook in [docs/SECRETS.md](../../../docs/SECRETS.md)).
 2. **OAuth callback URLs** (if enabling GitHub/Google login):
    - Dev: `http://localhost:<devPort>/auth/{github,google}/callback`
    - Prod: `https://<domain>/auth/{github,google}/callback`

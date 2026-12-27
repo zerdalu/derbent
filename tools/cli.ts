@@ -477,9 +477,7 @@ async function runInit(): Promise<void> {
     console.log(`       Prod: https://${derived.domain}/auth/{github,google}/callback`);
     if (deployedWithBootstrap) {
       console.log("  3. Replace the temporary bootstrap secrets with your real production secrets:");
-      console.log(
-        `       pnpm exec cf${profileFlag} workers secrets bulk-edit --worker ${workerName} --secrets @<file>`,
-      );
+      console.log(`       pnpm exec cf${profileFlag} workers secrets bulk-edit --worker ${workerName} --file <file>`);
       console.log("  4. Apply remote D1 migrations:");
       console.log("       pnpm run db:migrate:remote\n");
     } else {
@@ -489,9 +487,7 @@ async function runInit(): Promise<void> {
       console.log(`       pnpm run deploy -- --secrets-file ~/.esrar/${projectName}/.prod.vars`);
       console.log("     Or bootstrap with temporary secrets and update them right after:");
       console.log("       pnpm run deploy -- --bootstrap-secrets");
-      console.log(
-        `       pnpm exec cf${profileFlag} workers secrets bulk-edit --worker ${workerName} --secrets @<file>\n`,
-      );
+      console.log(`       pnpm exec cf${profileFlag} workers secrets bulk-edit --worker ${workerName} --file <file>\n`);
     }
   } finally {
     rl.close();
@@ -562,7 +558,7 @@ function runDeploy(args: readonly string[]): number {
       console.log(
         `\n✓ Initial deploy succeeded and temporary secrets file was deleted.\n` +
           `  Set your real production secrets next (keep your original DERBENT_ENCRYPTION_KEY if attaching an existing DB):\n` +
-          `    pnpm exec cf${profileFlag} workers secrets bulk-edit --worker ${workerName} --secrets @<file>\n`,
+          `    pnpm exec cf${profileFlag} workers secrets bulk-edit --worker ${workerName} --file <file>\n`,
       );
     }
     return status;

@@ -101,7 +101,7 @@ The encrypted KV config cache (`derbent_config_cache`) needs no action: if it ca
 
 ### Step 2: Generate and upload new secrets
 
-Write the secrets to a private temporary file so values never appear in shell history or the process list, then apply them in a single Worker version with `bulk-edit`:
+Write the secrets to a private temporary file so values never appear in shell history or the process list, then apply them in a single Worker version with `bulk-edit --file`:
 
 ```bash
 NEW_API_KEY="$(openssl rand -hex 32)"
@@ -112,13 +112,15 @@ SECRETS_FILE="$(mktemp)"
 chmod 600 "$SECRETS_FILE"
 cat > "$SECRETS_FILE" <<EOF
 {
-  "DERBENT_API_KEY":        { "type": "secret_text", "text": "$NEW_API_KEY" },
-  "DERBENT_ENCRYPTION_KEY": { "type": "secret_text", "text": "$NEW_ENC_KEY" }
+  "secrets": {
+    "DERBENT_API_KEY":        { "type": "secret_text", "text": "$NEW_API_KEY" },
+    "DERBENT_ENCRYPTION_KEY": { "type": "secret_text", "text": "$NEW_ENC_KEY" }
+  }
 }
 EOF
 
-pnpm exec cf workers secrets bulk-edit --worker <worker-name> --secrets @"$SECRETS_FILE" --dry-run   # preview (values redacted)
-pnpm exec cf workers secrets bulk-edit --worker <worker-name> --secrets @"$SECRETS_FILE"
+pnpm exec cf workers secrets bulk-edit --worker <worker-name> --file "$SECRETS_FILE" --dry-run
+pnpm exec cf workers secrets bulk-edit --worker <worker-name> --file "$SECRETS_FILE"
 ```
 
 Keep `$NEW_API_KEY` available for step 3, then remove the file and verify:
@@ -128,7 +130,13 @@ shred -u "$SECRETS_FILE"
 pnpm exec cf workers secrets list --worker <worker-name>
 ```
 
-To change a single secret, use `pnpm exec cf workers secrets update <NAME> --worker <worker-name> --type secret_text --text "<value>"` (note that `--text` exposes the value on the command line).
+To update a single secret without saving it to shell history:
+
+```bash
+read -rsp "SECRET_NAME: " VAL && echo
+pnpm exec cf workers secrets update SECRET_NAME --worker <worker-name> --type secret_text --text "$VAL"
+unset VAL
+```
 
 ### Step 3: Update the Admin Dashboard Worker
 
