@@ -31,10 +31,10 @@ Worker RPC / Service Binding (WorkerEntrypoint)
 > Clone directly instead of using GitHub's "Use this template" button so each deployment shares git history with upstream Derbent and can pull updates cleanly.
 
 ```bash
-git clone git@github.com:zerdalu/derbent.git acme-derbent
+git clone -o upstream git@github.com:zerdalu/derbent.git acme-derbent
 cd acme-derbent
-git remote rename origin upstream
-git remote add origin git@github.com:<your-org>/acme-derbent.git
+git remote set-url --push upstream no_push
+git remote add github git@github.com:<your-org>/acme-derbent.git
 pnpm install
 pnpm cfg
 ```

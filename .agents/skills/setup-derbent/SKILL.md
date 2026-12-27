@@ -31,7 +31,7 @@ git remote -v
 
 - Requires Node.js `>= 22.18` and `pnpm`.
 - If dependencies are not installed yet, run `pnpm install`.
-- Check git remotes: ideally `upstream` points to the canonical Derbent repository and `origin` points to this deployment's own repository. If `origin` still points to upstream Derbent, remind the user to rename it (`git remote rename origin upstream && git remote add origin <deployment-repo-url>`).
+- Check git remotes: ideally `upstream` points to the canonical Derbent repository (with push disabled via `git remote set-url --push upstream no_push`) and the user's own remote(s) (e.g. `github`, `codeberg`) point to this deployment's repository. If the cloned remote is still named `origin` and points to upstream Derbent, remind the user to rename it (`git remote rename origin upstream && git remote set-url --push upstream no_push && git remote add github <deployment-repo-url>`).
 
 ### Step 2: Interview the Developer
 
@@ -174,7 +174,7 @@ Summarize clearly for the user:
 2. **OAuth callback URLs** (if enabling GitHub/Google login):
    - Dev: `http://localhost:<devPort>/auth/{github,google}/callback`
    - Prod: `https://<domain>/auth/{github,google}/callback`
-3. **Commit instance config** to the deployment repo's `origin` (`git add package.json derbent.config.json && git commit -m "chore: configure <projectName>" && git push -u origin gövde`).
+3. **Commit instance config** to the deployment repo's remote (`git add package.json derbent.config.json && git commit -m "chore: configure <projectName>" && git push -u <remote> gövde`).
 4. **Consuming apps:** Follow [docs/INTEGRATION.md](../../../docs/INTEGRATION.md) to bind `DERBENT_SERVICE` to `<workerName>` and register apps in D1 (`apps`).
 
 ---
