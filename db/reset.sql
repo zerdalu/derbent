@@ -1,0 +1,8 @@
+DROP TABLE IF EXISTS oauth_identities;
+DROP TABLE IF EXISTS auth_counters;
+DROP TABLE IF EXISTS auth_tokens;
+DROP TABLE IF EXISTS settings;
+DROP TABLE IF EXISTS apps;
+DROP TABLE IF EXISTS audit_logs;
+DROP TABLE IF EXISTS users;
+DROP TABLE IF EXISTS d1_migrations;
