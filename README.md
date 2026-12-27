@@ -77,7 +77,7 @@ pnpm run deploy
 - `src/` — React 19 SPA pages, router, API client, QR generator, and theme store
 - `ui/` — Base UI + Tailwind CSS v4 design system primitives
 - `migrations/` — D1 SQL schema migrations (`0001_init.sql`)
-- `db/` — Database reset and starter seed scripts (`reset.sql`, `seed-apps.example.sql`)
+- `db/` — Database reset script (`reset.sql`)
 - `tools/` — Instance config/secrets loader (`config.ts`), Vite plugin (`vite-plugin.ts`), and CLI (`cli.ts`)
 
 ## Documentation

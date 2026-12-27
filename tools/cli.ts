@@ -1,15 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import {
-  chmodSync,
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { stdin, stdout } from "node:process";
@@ -456,16 +447,6 @@ async function runInit(): Promise<void> {
 
     console.log(`\n✓ Wrote ${DEFAULT_CONFIG_FILENAME}`);
     console.log(`✓ Updated package.json name to "${projectName}"`);
-
-    const seedExamplePath = resolve(REPO_ROOT, "db/seed-apps.example.sql");
-    const seedPath = resolve(REPO_ROOT, "db/seed-apps.sql");
-    if (!existsSync(seedPath) && existsSync(seedExamplePath)) {
-      const createSeed = await askYesNo(rl, "Create starter db/seed-apps.sql from example?", false);
-      if (createSeed) {
-        copyFileSync(seedExamplePath, seedPath);
-        console.log("✓ Created db/seed-apps.sql (customize it for your connected apps)");
-      }
-    }
 
     const secrets = scaffoldLocalDevVars(projectName);
     if (secrets.created) {
