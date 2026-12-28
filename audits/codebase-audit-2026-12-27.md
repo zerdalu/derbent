@@ -26,7 +26,7 @@ Issues are ordered from **most severe (`P0`) to least severe (`P3`)**. When addr
 | AUD-01 | P0 — Critical | `[x]`  | Worker / RateLimit | Single `10 req/min` `AUTH_LIMITER` bucket shared by all auth routes including read-only `GET`s         |
 | AUD-02 | P0 — Critical | `[x]`  | Worker / Admin     | Global pre-auth lockout (20 failures) DoS'es `/api/admin/*` for valid keys + IP header spoofing        |
 | AUD-03 | P0 — Critical | `[x]`  | Worker / Config    | Any secret decryption error freezes stale `derbent_config_cache` in KV for 30 days                     |
-| AUD-04 | P0 — Critical | `[ ]`  | Worker / Security  | `/auth/*` and `/api/*` redirect blocker bypassed via absolute `BASE_URL` redirects                     |
+| AUD-04 | P0 — Critical | `[x]`  | Worker / Security  | `/auth/*` and `/api/*` redirect blocker bypassed via absolute `BASE_URL` redirects                     |
 | AUD-05 | P0 — Critical | `[ ]`  | Worker / Auth      | Unauthenticated per-email lockout DoS (`>= 15` attempts) + 3 D1 round-trips on every valid login       |
 | AUD-06 | P1 — High     | `[ ]`  | Worker / Sessions  | Exact `User-Agent` pinning breaks on browser auto-updates, rejects empty UA, adds false alerts         |
 | AUD-07 | P1 — High     | `[ ]`  | Worker / Sync      | Stale `is_locked` / `token_version` races overwrite KV `-1` tombstones + non-atomic 2FA disable        |
@@ -185,7 +185,7 @@ A single Cloudflare Workers Rate Limit binding (`AUTH_LIMITER`, default `10` req
 
 ### AUD-04: Trivial bypass of `/auth/*` and `/api/*` redirect protection via absolute `BASE_URL` URLs
 
-- **Status:** `[ ] Open`
+- **Status:** `[x] Fixed` — Adopted Option B: `sanitizeRedirect()` now accepts `ownBaseUrl` (passed as `config.BASE_URL` from `resolveTargetApp` and `OAuthHandler`), checks both raw and `decodeURIComponent`-decoded normalized paths (blocking `/auth*`, `/api*`, encoded slashes/backslashes/control chars, and malformed `%` sequences) for both relative paths and same-origin `BASE_URL` URLs, and normalizes allowed same-origin `BASE_URL` URLs to relative `pathname + search + hash` while preserving external app URLs.
 - **Severity:** P0 — Critical
 - **Locations:**
   - `worker/utils/url.ts:13-73` (`isDisallowedRelativeRedirectPath`, `sanitizeRedirect`)

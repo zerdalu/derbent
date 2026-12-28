@@ -1070,7 +1070,7 @@ describe("auth flows and KV caching", () => {
     expect(dashboardPayload.data.apps[0]?.allowSignups).toBe(false);
   });
 
-  it("allows absolute redirects to BASE_URL when app_id is omitted and rejects untrusted origins", async (): Promise<void> => {
+  it("normalizes same-origin BASE_URL redirects to relative paths, blocks /auth and /api on BASE_URL, and rejects untrusted origins", async (): Promise<void> => {
     const env = createTestEnv();
 
     const selfRes = await app.request(
@@ -1081,7 +1081,23 @@ describe("auth flows and KV caching", () => {
     expect(selfRes.status).toBe(200);
     const selfPayload = v.parse(AuthContextResponseSchema, await selfRes.json());
     expect(selfPayload.data.appId).toBeNull();
-    expect(selfPayload.data.redirect).toBe("http://localhost:7777/2fa/setup");
+    expect(selfPayload.data.redirect).toBe("/2fa/setup");
+
+    const selfAuthRes = await app.request(
+      "http://localhost:7777/api/auth/context?redirect=http%3A%2F%2Flocalhost%3A7777%2Fauth%2Fgithub",
+      undefined,
+      env,
+    );
+    expect(selfAuthRes.status).toBe(200);
+    expect(v.parse(AuthContextResponseSchema, await selfAuthRes.json()).data.redirect).toBe("/");
+
+    const selfApiRes = await app.request(
+      "http://localhost:7777/api/auth/context?redirect=http%3A%2F%2Flocalhost%3A7777%2Fapi%2Fauth%2Fdashboard",
+      undefined,
+      env,
+    );
+    expect(selfApiRes.status).toBe(200);
+    expect(v.parse(AuthContextResponseSchema, await selfApiRes.json()).data.redirect).toBe("/");
 
     const evilRes = await app.request(
       "http://localhost:7777/api/auth/context?redirect=https%3A%2F%2Fevil.example%2Fphish",
@@ -2139,11 +2155,27 @@ describe("security audit remediations", () => {
     ).rejects.toThrow(/two-factor/i);
     expect(await new OAuthIdentityRepository(db).findByProviderUser("github", "gh-attacker-1")).toBeNull();
 
-    // Relative redirect sanitizer blocks chaining into /auth/* and /api/*
+    // Redirect sanitizer blocks chaining into /auth/* and /api/* across relative, percent-encoded, and absolute BASE_URL inputs
     expect(sanitizeRedirect("/auth/github?intent=link")).toBe("/");
     expect(sanitizeRedirect("/./auth/google")).toBe("/");
     expect(sanitizeRedirect("/foo/../api/auth/dashboard")).toBe("/");
+    expect(sanitizeRedirect("/%61uth/github")).toBe("/");
+    expect(sanitizeRedirect("/%61pi/health")).toBe("/");
+    expect(sanitizeRedirect("/foo/%2e%2e/auth/google")).toBe("/");
+    expect(sanitizeRedirect("/%2f/evil.com")).toBe("/");
     expect(sanitizeRedirect("/2fa/setup")).toBe("/2fa/setup");
+
+    const ownBase = "https://derbent.example.com";
+    expect(sanitizeRedirect("https://derbent.example.com/auth/github", [ownBase], ownBase)).toBe("/");
+    expect(sanitizeRedirect("https://derbent.example.com/api/auth/dashboard", [ownBase], ownBase)).toBe("/");
+    expect(sanitizeRedirect("https://derbent.example.com/%61uth/github", [ownBase], ownBase)).toBe("/");
+    expect(sanitizeRedirect("https://derbent.example.com//evil.com", [ownBase], ownBase)).toBe("/");
+    expect(sanitizeRedirect("https://derbent.example.com/2fa/setup?tab=1#top", [ownBase], ownBase)).toBe(
+      "/2fa/setup?tab=1#top",
+    );
+    expect(
+      sanitizeRedirect("https://acme.example.com/auth/callback", ["https://acme.example.com", ownBase], ownBase),
+    ).toBe("https://acme.example.com/auth/callback");
   });
 
   it("emits an indistinguishable reg_verify_nonce Set-Cookie for existing accounts on POST /api/auth/register", async (): Promise<void> => {

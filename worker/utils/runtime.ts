@@ -269,14 +269,14 @@ export async function resolveTargetApp(
         app: null,
         appId: null,
         appName: config.APP_NAME,
-        redirect: sanitizeRedirect(rawRedirect ?? "/", []),
+        redirect: sanitizeRedirect(rawRedirect ?? "/", [], config.BASE_URL),
         allowSignups: globalAllowSignups,
         allowLogins: globalAllowLogins,
       };
     }
 
     const allowedOrigins = getAllowedAppOrigins(appRecord, config.APP_ENV);
-    const redirect = sanitizeRedirect(rawRedirect ?? "/", allowedOrigins);
+    const redirect = sanitizeRedirect(rawRedirect ?? "/", allowedOrigins, config.BASE_URL);
     return {
       app: appRecord,
       appId: appRecord.id,
@@ -288,7 +288,7 @@ export async function resolveTargetApp(
   }
 
   const allowedOrigins = await resolveAllowedOriginsForApp(appRepo, null, config.APP_ENV, config.BASE_URL);
-  const redirect = sanitizeRedirect(rawRedirect ?? "/", allowedOrigins);
+  const redirect = sanitizeRedirect(rawRedirect ?? "/", allowedOrigins, config.BASE_URL);
   return {
     app: null,
     appId: null,

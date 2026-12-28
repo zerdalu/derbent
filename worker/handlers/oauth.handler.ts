@@ -205,7 +205,7 @@ export class OAuthHandler {
     } else {
       allowedOrigins = await resolveAllowedOriginsForApp(appRepo, null, config.APP_ENV, config.BASE_URL);
     }
-    const redirect = sanitizeRedirect(candidateRedirect, allowedOrigins);
+    const redirect = sanitizeRedirect(candidateRedirect, allowedOrigins, config.BASE_URL);
 
     if (!config.GITHUB_CLIENT_ID || !config.GITHUB_CLIENT_SECRET) {
       return c.redirect(`/login?${buildRedirectQuery(redirect, appId, "github_not_configured")}`);
@@ -396,7 +396,7 @@ export class OAuthHandler {
     } else {
       allowedOrigins = await resolveAllowedOriginsForApp(appRepo, null, config.APP_ENV, config.BASE_URL);
     }
-    const redirect = sanitizeRedirect(candidateRedirect, allowedOrigins);
+    const redirect = sanitizeRedirect(candidateRedirect, allowedOrigins, config.BASE_URL);
 
     if (!config.GOOGLE_CLIENT_ID || !config.GOOGLE_CLIENT_SECRET) {
       return c.redirect(`/login?${buildRedirectQuery(redirect, appId, "google_not_configured")}`);
