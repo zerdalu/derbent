@@ -130,12 +130,22 @@ shred -u "$SECRETS_FILE"
 pnpm exec cf workers secrets list --worker <worker-name>
 ```
 
-To update a single secret without saving it to shell history:
+To update a single secret without saving it to shell history (rejects empty input and prints character count + short SHA-256 prefix for confirmation before uploading):
 
 ```bash
 read -rsp "SECRET_NAME: " VAL && echo
-pnpm exec cf workers secrets update SECRET_NAME --worker <worker-name> --type secret_text --text "$VAL"
-unset VAL
+if [ -z "${VAL//[[:space:]]/}" ]; then
+  echo "Aborted: value is empty." >&2
+else
+  printf "Received %d chars (sha256: %s). Upload? [y/N] " "${#VAL}" "$(printf '%s' "$VAL" | sha256sum | cut -c1-8)"
+  read -r CONFIRM
+  if [[ "$CONFIRM" =~ ^[Yy]$ ]]; then
+    pnpm exec cf workers secrets update SECRET_NAME --worker <worker-name> --type secret_text --text "$VAL"
+  else
+    echo "Cancelled."
+  fi
+fi
+unset VAL CONFIRM
 ```
 
 ### Step 3: Update the Admin Dashboard Worker
