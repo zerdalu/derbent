@@ -148,7 +148,7 @@ function scaffoldLocalDevVars(projectName: string): { readonly filePath: string;
     "GITHUB_CLIENT_SECRET=",
     "GOOGLE_CLIENT_ID=",
     "GOOGLE_CLIENT_SECRET=",
-    `DERBENT_API_KEY=${apiKey}`,
+    `DERBENT_ADMIN_API_KEY=${apiKey}`,
     `DERBENT_ENCRYPTION_KEY=${encryptionKey}`,
     "",
   ].join("\n");
@@ -164,7 +164,7 @@ function createBootstrapSecretsFile(): { readonly filePath: string; readonly cle
   const filePath = join(tempDir, "secrets.json");
 
   const payload: Record<string, string> = {
-    DERBENT_API_KEY: randomBytes(32).toString("hex"),
+    DERBENT_ADMIN_API_KEY: randomBytes(32).toString("hex"),
     DERBENT_ENCRYPTION_KEY: randomBytes(32).toString("hex"),
     RESEND_API_KEY: " ",
     GITHUB_CLIENT_ID: " ",

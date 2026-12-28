@@ -8,7 +8,7 @@ In production, `/api/admin/*` is **not exposed on the public internet** — any 
 
 ### 1.1 Requirements
 
-- **Authentication:** Every request **MUST** include `Authorization: Bearer <DERBENT_API_KEY>`. Note that `DERBENT_API_KEY` is dedicated exclusively to Admin API authentication; data-at-rest encryption uses `DERBENT_ENCRYPTION_KEY`.
+- **Authentication:** Every request **MUST** include `Authorization: Bearer <DERBENT_ADMIN_API_KEY>`. Note that `DERBENT_ADMIN_API_KEY` is dedicated exclusively to Admin API authentication; data-at-rest encryption uses `DERBENT_ENCRYPTION_KEY`.
 - **Production Routing:** Invoke `c.env.DERBENT_SERVICE.adminFetch(req)` (WorkerEntrypoint RPC method, physically unreachable from public HTTP) or `c.env.DERBENT_SERVICE.fetch(req)` with `https://auth.internal/api/admin/...` (without public Cloudflare edge headers).
 - **Local Development Routing:** When Derbent runs with `APP_ENV="development"`, `/api/admin/*` is also enabled on `http://localhost:7777/api/admin/*` so standalone local `cf dev` processes can communicate over localhost HTTP.
 - **Caller Attribution:** Forward `x-admin-client-ip` and `x-admin-user-agent` from the incoming dashboard request so Derbent records the admin operator's IP address and User-Agent in `audit_logs` on authenticated requests (unauthenticated auth failures ignore forwarded `x-admin-*` headers so callers cannot spoof audit logs).
@@ -25,7 +25,7 @@ export async function fetchDerbentAdmin<T>(c: Context, method: string, path: str
   const req = new Request(url, {
     method,
     headers: {
-      Authorization: `Bearer ${c.env.DERBENT_API_KEY}`,
+      Authorization: `Bearer ${c.env.DERBENT_ADMIN_API_KEY}`,
       "Content-Type": "application/json",
       "x-admin-client-ip": c.req.header("cf-connecting-ip") ?? "unknown",
       "x-admin-user-agent": c.req.header("user-agent") ?? "unknown",

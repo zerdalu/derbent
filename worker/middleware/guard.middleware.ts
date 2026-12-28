@@ -92,10 +92,10 @@ export const rateLimit = (bucket: RateLimitBucket, options: RateLimitOptions = {
 
 export const adminAuth = (): MiddlewareHandler<HonoEnv> => {
   return async (c, next) => {
-    const secret = c.env.DERBENT_API_KEY?.trim();
+    const secret = c.env.DERBENT_ADMIN_API_KEY?.trim();
 
     if (!secret) {
-      c.get("logger").error("[ADMIN API] Missing DERBENT_API_KEY in environment variables.");
+      c.get("logger").error("[ADMIN API] Missing DERBENT_ADMIN_API_KEY in environment variables.");
       const errorResponse: ApiResponse<never> = {
         success: false,
         error: {

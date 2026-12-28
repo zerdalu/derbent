@@ -38,7 +38,7 @@ Derbent owns:
 
 - All user-facing authentication pages: sign in, sign up, email verification, forgot/reset/change password, passwordless magic links, GitHub and Google OAuth, TOTP 2FA setup/verification, and the account & connected-services dashboard (`/`).
 - User identity storage (Cloudflare D1), opaque session state, app catalog cache, and revocation state (Cloudflare KV), rate limiting, brute-force lockouts, email delivery (Cloudflare Queues + Resend), and security audit logs.
-- An internal Admin API (`/api/admin/*`, reachable via Service Bindings in production and Bearer-authenticated with `DERBENT_API_KEY`) for registering consuming apps, managing users, toggling global settings (`ALLOW_SIGNUPS`, `ALLOW_LOGINS`), revoking sessions, and reading audit logs.
+- An internal Admin API (`/api/admin/*`, reachable via Service Bindings in production and Bearer-authenticated with `DERBENT_ADMIN_API_KEY`) for registering consuming apps, managing users, toggling global settings (`ALLOW_SIGNUPS`, `ALLOW_LOGINS`), revoking sessions, and reading audit logs.
 
 Consuming projects own:
 
@@ -117,13 +117,13 @@ Before redirecting users or verifying sessions, the consuming app **must** exist
 - `verifySession(..., "<appId>", ...)` will fail with `403` (`Logins are currently disabled for this application.`).
 - Redirect URLs back to your app will be rejected by Derbent's open-redirect guard and silently fall back to `"/"` (Derbent's dashboard).
 
-In production, register the app through your Admin Dashboard Worker (which connects to Derbent over a Service Binding using `DERBENT_SERVICE.adminFetch(req)` and `DERBENT_API_KEY`), or insert it via D1 SQL (`cf d1 raw <db-id> --sql "..."`; add `--local` for local dev — note `cf d1 query` does not support `--local`).
+In production, register the app through your Admin Dashboard Worker (which connects to Derbent over a Service Binding using `DERBENT_SERVICE.adminFetch(req)` and `DERBENT_ADMIN_API_KEY`), or insert it via D1 SQL (`cf d1 raw <db-id> --sql "..."`; add `--local` for local dev — note `cf d1 query` does not support `--local`).
 
 For local development (`APP_ENV === "development"`), `/api/admin/*` is also exposed on `http://localhost:7777`:
 
 ```bash
 curl -X POST http://localhost:7777/api/admin/apps \
-  -H "Authorization: Bearer $DERBENT_API_KEY" \
+  -H "Authorization: Bearer $DERBENT_ADMIN_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{
     "id": "my-app",
@@ -675,7 +675,7 @@ Returns `{ ok: true }` if any matching `derbent_session` was found and deleted i
 
 Most consuming apps only need `verifySession` and `logoutSession`. If you are building the internal Admin Dashboard Worker that manages apps, users, settings, or audit logs, `/api/admin/*` is **hidden from the public internet in production** (`404 NOT_FOUND` on `derbent.example.com`) and must be accessed via a Cloudflare Service Binding (`DERBENT_SERVICE.adminFetch(request)`):
 
-- **Authentication:** `Authorization: Bearer <DERBENT_API_KEY>` (keep `DERBENT_API_KEY` strictly server-side as a Worker secret; never expose it to browsers).
+- **Authentication:** `Authorization: Bearer <DERBENT_ADMIN_API_KEY>` (keep `DERBENT_ADMIN_API_KEY` strictly server-side as a Worker secret; never expose it to browsers).
 - **Caller Attribution Headers:** Forward `x-admin-client-ip` and `x-admin-user-agent` from your dashboard Worker so Derbent records the admin operator's real IP and User-Agent in `audit_logs`.
 - **Response envelope:** All `/api/admin/*` endpoints return:
   - Success: `{ "success": true, "data": ... }`

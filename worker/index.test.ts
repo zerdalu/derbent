@@ -599,7 +599,7 @@ function createTestEnv(overrides: Partial<CloudflareBindings> = {}): CloudflareB
     COOKIE_DOMAIN: "localhost",
     RESEND_DOMAIN: "mail.example.com",
     RESEND_API_KEY: "",
-    DERBENT_API_KEY: "test-master-key",
+    DERBENT_ADMIN_API_KEY: "test-master-key",
     DERBENT_ENCRYPTION_KEY: "test-encryption-key",
     GITHUB_CLIENT_ID: "",
     GITHUB_CLIENT_SECRET: "",
@@ -1570,7 +1570,7 @@ describe("security audit remediations", () => {
     expect(tokenMatch?.[1]).toMatch(/^[0-9a-f-]{36}$/i);
   });
 
-  it("verifies DERBENT_API_KEY before failure counters, ignores spoofed x-admin-* headers before auth, and throttles only invalid attempts", async (): Promise<void> => {
+  it("verifies DERBENT_ADMIN_API_KEY before failure counters, ignores spoofed x-admin-* headers before auth, and throttles only invalid attempts", async (): Promise<void> => {
     const auditLogs: AuditEntry[] = [];
     const env = createTestEnv({
       APP_ENV: "production",

@@ -24,7 +24,7 @@ Operational notes:
 ~/.esrar/<project-name>/.dev.vars
 ```
 
-Running `pnpm cfg` creates this directory (`chmod 700`) and file (`chmod 600`) automatically with freshly generated local `DERBENT_API_KEY` and `DERBENT_ENCRYPTION_KEY` values.
+Running `pnpm cfg` creates this directory (`chmod 700`) and file (`chmod 600`) automatically with freshly generated local `DERBENT_ADMIN_API_KEY` and `DERBENT_ENCRYPTION_KEY` values.
 
 To create or update it manually:
 
@@ -44,11 +44,11 @@ GITHUB_CLIENT_ID=your_github_client_id
 GITHUB_CLIENT_SECRET=your_github_client_secret
 GOOGLE_CLIENT_ID=your_google_client_id
 GOOGLE_CLIENT_SECRET=your_google_client_secret
-DERBENT_API_KEY=your_generated_admin_bearer_secret
+DERBENT_ADMIN_API_KEY=your_generated_admin_bearer_secret
 DERBENT_ENCRYPTION_KEY=your_generated_encryption_secret
 ```
 
-Generate separate 32-byte secrets for `DERBENT_API_KEY` and `DERBENT_ENCRYPTION_KEY`:
+Generate separate 32-byte secrets for `DERBENT_ADMIN_API_KEY` and `DERBENT_ENCRYPTION_KEY`:
 
 ```bash
 openssl rand -hex 32
@@ -81,7 +81,7 @@ After the first deploy, plain `pnpm run deploy` inherits existing secrets automa
 
 | Secret                   | Purpose                                                                                    | Safe to rotate anytime?                                   |
 | ------------------------ | ------------------------------------------------------------------------------------------ | --------------------------------------------------------- |
-| `DERBENT_API_KEY`        | Bearer authentication for `/api/admin/*` (Service Binding calls from the dashboard Worker) | Yes — update the dashboard Worker's copy at the same time |
+| `DERBENT_ADMIN_API_KEY`  | Bearer authentication for `/api/admin/*` (Service Binding calls from the dashboard Worker) | Yes — update the dashboard Worker's copy at the same time |
 | `DERBENT_ENCRYPTION_KEY` | HKDF-SHA256 → AES-256-GCM encryption of TOTP secrets, secret settings, and KV config cache | Only with a key ring if encrypted data already exists     |
 
 > [!WARNING]
@@ -95,7 +95,7 @@ pnpm exec cf d1 query <d1-database-id> \
 ```
 
 - **Both counts are `0`:** set `DERBENT_ENCRYPTION_KEY` to the new key alone.
-- **Either count is non-zero:** set `DERBENT_ENCRYPTION_KEY` to a key ring `NEW_KEY,OLD_KEY`. New writes encrypt with the first key; reads try each key in order. Records written before the API/encryption key split were encrypted with the previous `DERBENT_API_KEY`, so use that value as `OLD_KEY` for them.
+- **Either count is non-zero:** set `DERBENT_ENCRYPTION_KEY` to a key ring `NEW_KEY,OLD_KEY`. New writes encrypt with the first key; reads try each key in order. Records written before the API/encryption key split were encrypted with the legacy `DERBENT_API_KEY`, so use that value as `OLD_KEY` for them.
 
 The encrypted KV config cache (`derbent_config_cache`) needs no action: if it cannot be decrypted with the new key, it is rebuilt from D1 automatically.
 
@@ -113,7 +113,7 @@ chmod 600 "$SECRETS_FILE"
 cat > "$SECRETS_FILE" <<EOF
 {
   "secrets": {
-    "DERBENT_API_KEY":        { "type": "secret_text", "text": "$NEW_API_KEY" },
+    "DERBENT_ADMIN_API_KEY":  { "type": "secret_text", "text": "$NEW_API_KEY" },
     "DERBENT_ENCRYPTION_KEY": { "type": "secret_text", "text": "$NEW_ENC_KEY" }
   }
 }
@@ -140,10 +140,10 @@ unset VAL
 
 ### Step 3: Update the Admin Dashboard Worker
 
-Immediately set the dashboard Worker's `DERBENT_API_KEY` to the same `$NEW_API_KEY`, otherwise its `/api/admin/*` calls will return `401` (and be recorded as `admin_auth_failed` audit events):
+Immediately set the dashboard Worker's `DERBENT_ADMIN_API_KEY` to the same `$NEW_API_KEY`, otherwise its `/api/admin/*` calls will return `401` (and be recorded as `admin_auth_failed` audit events):
 
 ```bash
-pnpm exec cf workers secrets update DERBENT_API_KEY --worker <dashboard-worker-name> --type secret_text --text "$NEW_API_KEY"
+pnpm exec cf workers secrets update DERBENT_ADMIN_API_KEY --worker <dashboard-worker-name> --type secret_text --text "$NEW_API_KEY"
 unset NEW_API_KEY NEW_ENC_KEY
 ```
 

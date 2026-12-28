@@ -47,7 +47,7 @@ export default defineConfig(({ mode }) => {
         COOKIE_DOMAIN: bindings.text(isDev ? "localhost" : cfg.cookieDomain),
         RESEND_DOMAIN: bindings.text(cfg.resendDomain),
         RESEND_API_KEY: bindings.secret(),
-        DERBENT_API_KEY: bindings.secret(),
+        DERBENT_ADMIN_API_KEY: bindings.secret(),
         DERBENT_ENCRYPTION_KEY: bindings.secret(),
         GITHUB_CLIENT_ID: bindings.secret(),
         GITHUB_CLIENT_SECRET: bindings.secret(),

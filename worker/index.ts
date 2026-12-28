@@ -267,7 +267,7 @@ export default class DerbentWorker extends WorkerEntrypoint<CloudflareBindings> 
 
   /**
    * Internal Service Binding RPC entrypoint for the Admin Dashboard Worker.
-   * Unreachable from the public HTTP internet; requires Bearer DERBENT_API_KEY authentication.
+   * Unreachable from the public HTTP internet; requires Bearer DERBENT_ADMIN_API_KEY authentication.
    */
   async adminFetch(request: Request): Promise<Response> {
     return adminApp.fetch(request, this.env, this.ctx);

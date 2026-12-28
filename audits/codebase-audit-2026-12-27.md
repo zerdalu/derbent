@@ -102,7 +102,7 @@ A single Cloudflare Workers Rate Limit binding (`AUTH_LIMITER`, default `10` req
 
 ### AUD-02: Global pre-auth lockout in `adminAuth` causes full Admin API DoS + `x-admin-client-ip` header spoofing
 
-- **Status:** `[x] Fixed` — Adopted Option A: `adminAuth()` now verifies `Authorization: Bearer <DERBENT_API_KEY>` in constant time first (0 D1 reads for valid callers, immune to mid-rotation / bad-caller DoS), ignores untrusted `x-admin-client-ip` / `x-admin-user-agent` on failed attempts (using `cf-connecting-ip` / `user-agent` or `"service-binding"`), caps `admin_auth_failed` audit logs, returns `429` with `Retry-After: 300` only to repeated invalid attempts, and removed unused `TokenRepository.getAdminAuthFailureCounts`.
+- **Status:** `[x] Fixed` — Adopted Option A: `adminAuth()` now verifies `Authorization: Bearer <DERBENT_ADMIN_API_KEY>` (renamed from `DERBENT_API_KEY`) in constant time first (0 D1 reads for valid callers, immune to mid-rotation / bad-caller DoS), ignores untrusted `x-admin-client-ip` / `x-admin-user-agent` on failed attempts (using `cf-connecting-ip` / `user-agent` or `"service-binding"`), caps `admin_auth_failed` audit logs, returns `429` with `Retry-After: 300` only to repeated invalid attempts, and removed unused `TokenRepository.getAdminAuthFailureCounts`.
 - **Severity:** P0 — Critical
 - **Locations:**
   - `worker/middleware/guard.middleware.ts:9-11`, `33-116` (`adminAuth`)

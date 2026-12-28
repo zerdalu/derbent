@@ -51,7 +51,7 @@ Ask the user concisely for the minimal inputs needed (suggest smart `<brand>-der
 4. **Rate-limit namespace ID** — default `"1001"`; if another Derbent instance already runs on the same Cloudflare account, pick the next unused integer (e.g. `"1002"`).
 5. **Optional overrides** — display `appName` (default `"Derbent"`), local `devPort` (default `7777`).
 
-Do **not** ask for `RESEND_API_KEY`, OAuth secrets, `DERBENT_API_KEY`, or `DERBENT_ENCRYPTION_KEY` in chat.
+Do **not** ask for `RESEND_API_KEY`, OAuth secrets, `DERBENT_ADMIN_API_KEY`, or `DERBENT_ENCRYPTION_KEY` in chat.
 
 ### Step 3: Verify Cloudflare Auth & Provision Resources (If Creating New)
 
@@ -127,7 +127,7 @@ GITHUB_CLIENT_ID=
 GITHUB_CLIENT_SECRET=
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
-DERBENT_API_KEY=$(openssl rand -hex 32)
+DERBENT_ADMIN_API_KEY=$(openssl rand -hex 32)
 DERBENT_ENCRYPTION_KEY=$(openssl rand -hex 32)
 EOF
   chmod 600 "$SECRETS_DIR/.dev.vars"
@@ -156,7 +156,7 @@ Ask the user before mutating production, then run:
      ```bash
      pnpm run deploy -- --bootstrap-secrets
      ```
-     This uploads a temporary `chmod 600` secrets file (random 32-byte hex `DERBENT_API_KEY` and `DERBENT_ENCRYPTION_KEY`, `" "` for Resend/OAuth so OAuth buttons stay hidden) and deletes the temporary file automatically after deploy.
+     This uploads a temporary `chmod 600` secrets file (random 32-byte hex `DERBENT_ADMIN_API_KEY` and `DERBENT_ENCRYPTION_KEY`, `" "` for Resend/OAuth so OAuth buttons stay hidden) and deletes the temporary file automatically after deploy.
    - **Existing database with encrypted 2FA/settings rows:** do **not** use `--bootstrap-secrets`. Instead, instruct the user to put their real production secrets (keeping the original `DERBENT_ENCRYPTION_KEY`) in `~/.esrar/<projectName>/.prod.vars` (`chmod 600`) and run:
      ```bash
      pnpm run deploy -- --secrets-file ~/.esrar/<projectName>/.prod.vars
