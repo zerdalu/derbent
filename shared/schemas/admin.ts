@@ -246,6 +246,7 @@ export interface SettingEntry {
   readonly value: string;
   readonly source: "database" | "env";
   readonly is_secret: boolean;
+  readonly decryption_error?: true;
 }
 
 export type AdminSettingsMap = Partial<Record<SettingKey, SettingEntry>>;

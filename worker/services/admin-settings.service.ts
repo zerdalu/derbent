@@ -115,13 +115,24 @@ export class AdminSettingsService {
     this.auditLogRepo = auditLogRepo;
   }
 
-  async getSettings(effectiveConfig: DerbentConfig, useDynamicConfig = true): Promise<AdminSettingsMap> {
-    const dbKeys = new Set<string>();
-    if (useDynamicConfig) {
-      const dbRecords = await this.settingsRepo.getAll();
-      for (const record of dbRecords) {
-        if (record.key !== SettingKeys.AppEnv && record.value !== null && record.value.trim() !== "") {
-          dbKeys.add(record.key);
+  async getSettings(
+    effectiveConfig: DerbentConfig,
+    useDynamicConfig = true,
+    masterKey?: string,
+  ): Promise<AdminSettingsMap> {
+    const decryptedDbKeys = new Set<string>();
+    const failedDbSecretKeys = new Set<string>();
+
+    if (useDynamicConfig && masterKey?.trim()) {
+      const loaded = await this.settingsRepo.loadDecryptedConfig(masterKey);
+      for (const [key, value] of Object.entries(loaded.config)) {
+        if (key !== SettingKeys.AppEnv && value.trim() !== "") {
+          decryptedDbKeys.add(key);
+        }
+      }
+      for (const failedKey of loaded.failedSecretKeys) {
+        if (failedKey !== SettingKeys.AppEnv) {
+          failedDbSecretKeys.add(failedKey);
         }
       }
     }
@@ -130,16 +141,27 @@ export class AdminSettingsService {
 
     for (const key of ORDERED_SETTING_KEYS) {
       const rawValue = readConfigSetting(effectiveConfig, key);
+      const isSecret = SECRET_SETTING_KEYS.includes(key);
+      const hasDecryptionError = failedDbSecretKeys.has(key);
+
       if (rawValue === undefined) {
+        if (hasDecryptionError) {
+          response[key] = {
+            value: "",
+            source: "database",
+            is_secret: isSecret,
+            decryption_error: true,
+          };
+        }
         continue;
       }
 
-      const isSecret = SECRET_SETTING_KEYS.includes(key);
-      const isFromDb = key !== SettingKeys.AppEnv && dbKeys.has(key);
+      const isFromDb = key !== SettingKeys.AppEnv && decryptedDbKeys.has(key);
       response[key] = {
         value: isSecret && rawValue ? "********" : rawValue,
         source: isFromDb ? "database" : "env",
         is_secret: isSecret,
+        ...(hasDecryptionError ? { decryption_error: true as const } : {}),
       };
     }
 

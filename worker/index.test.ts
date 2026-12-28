@@ -7,9 +7,10 @@ import {
 } from "@shared/schemas/auth";
 import { isSafeSvg } from "@shared/utils/svg";
 import DerbentWorker, { adminApp, app } from "@worker/index";
-import { clearDynamicConfigCache } from "@worker/middleware/config.middleware";
+import { clearDynamicConfigCache, resolveEffectiveConfig } from "@worker/middleware/config.middleware";
 import { AppRepository, clearAppsCache } from "@worker/repositories/app.repository";
 import { OAuthIdentityRepository } from "@worker/repositories/oauth-identity.repository";
+import { SettingsRepository } from "@worker/repositories/settings.repository";
 import { TokenRepository } from "@worker/repositories/token.repository";
 import {
   REVOKED_USER_TOKEN_VERSION,
@@ -22,6 +23,7 @@ import type {
   DerbentConfig,
   EmailQueueMessage,
   OAuthIdentityRecord,
+  SettingRecord,
   UserRecord,
 } from "@worker/types/models";
 import {
@@ -151,6 +153,7 @@ interface MockDbOptions {
   readonly users?: readonly UserRecord[];
   readonly apps?: readonly AppRecord[];
   readonly oauthIdentities?: readonly OAuthIdentityRecord[];
+  readonly settings?: readonly SettingRecord[];
   readonly auditLogsOut?: AuditEntry[];
   readonly onAppsSelect?: () => void;
 }
@@ -176,6 +179,7 @@ function createMockDb(options: MockDbOptions = {}): D1Database {
   const oauthIdentities = new Map<string, OAuthIdentityRecord>(
     (options.oauthIdentities ?? []).map((entry) => [`${entry.provider}:${entry.provider_user_id}`, entry]),
   );
+  const settings = new Map<string, SettingRecord>((options.settings ?? []).map((entry) => [entry.key, entry]));
   const counters = new Map<string, { count: number; expiresAt: number }>();
   const tokens = new Map<string, { payload: string; attempts: number; expiresAt: number }>();
 
@@ -376,6 +380,10 @@ function createMockDb(options: MockDbOptions = {}): D1Database {
         return { results: Array.from(apps.values()) as T[], success: true, meta: { changes: 0 } };
       }
 
+      if (normalizedSql.startsWith("SELECT key, value, is_secret FROM settings")) {
+        return { results: Array.from(settings.values()) as T[], success: true, meta: { changes: 0 } };
+      }
+
       if (normalizedSql.startsWith("SELECT key, count FROM auth_counters WHERE key IN (?, ?) AND expires_at > ?")) {
         const key1 = asString(boundArgs[0]);
         const key2 = asString(boundArgs[1]);
@@ -523,6 +531,19 @@ function createMockDb(options: MockDbOptions = {}): D1Database {
       if (normalizedSql.startsWith("DELETE FROM auth_tokens WHERE key = ?")) {
         const key = asString(boundArgs[0]);
         return { success: true, meta: { changes: Number(tokens.delete(key)) } };
+      }
+
+      if (normalizedSql.startsWith("INSERT INTO settings")) {
+        const key = asString(boundArgs[0]);
+        const value = typeof boundArgs[1] === "string" ? boundArgs[1] : null;
+        const isSecret = boundArgs[2] === 1 ? 1 : 0;
+        settings.set(key, { key, value, is_secret: isSecret });
+        return { success: true, meta: { changes: 1 } };
+      }
+
+      if (normalizedSql.startsWith("DELETE FROM settings WHERE key = ?")) {
+        const key = asString(boundArgs[0]);
+        return { success: true, meta: { changes: Number(settings.delete(key)) } };
       }
 
       if (normalizedSql.startsWith("INSERT INTO audit_logs")) {
@@ -2606,5 +2627,146 @@ describe("security audit remediations", () => {
     );
     expect(oauthCallbackBlocked.status).toBe(302);
     expect(oauthCallbackBlocked.headers.get("location")).toBe("/login?error=too_many_requests");
+  });
+
+  it("invalidates stale KV config cache on secret decryption or KV write errors and flags undecryptable secrets in GET /api/admin/settings", async (): Promise<void> => {
+    const brokenGoogleSecret = await encryptSecret("old-google-secret", "retired-wrong-key", "GOOGLE_CLIENT_SECRET");
+    const brokenResendSecret = await encryptSecret("old-resend-key", "retired-wrong-key", "RESEND_API_KEY");
+    const db = createMockDb({
+      settings: [
+        { key: "ALLOW_LOGINS", value: "true", is_secret: 0 },
+        { key: "GOOGLE_CLIENT_SECRET", value: brokenGoogleSecret, is_secret: 1 },
+        { key: "RESEND_API_KEY", value: brokenResendSecret, is_secret: 1 },
+      ],
+    });
+    const { kv, store } = createMockKv();
+
+    // Seed a stale KV cache representing prior ALLOW_LOGINS = "true"
+    store.set("derbent_config_cache", await encryptKV(JSON.stringify({ ALLOW_LOGINS: "true" }), "test-encryption-key"));
+
+    const env = createTestEnv({
+      DB: db,
+      KV: kv,
+      GOOGLE_CLIENT_SECRET: "env-google-secret",
+      RESEND_API_KEY: "",
+    });
+
+    // Emergency kill-switch update while broken secrets exist must invalidate stale KV cache immediately
+    const patchRes = await adminApp.request(
+      "https://auth.internal/api/admin/settings",
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer test-master-key",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ ALLOW_LOGINS: "false" }),
+      },
+      env,
+    );
+    expect(patchRes.status).toBe(200);
+    expect(store.has("derbent_config_cache")).toBe(false);
+
+    const effective = await resolveEffectiveConfig(env);
+    expect(effective.ALLOW_LOGINS).toBe("false");
+    expect(effective.GOOGLE_CLIENT_SECRET).toBe("env-google-secret");
+    expect(effective.RESEND_API_KEY).toBeUndefined();
+
+    // GET /api/admin/settings must honestly report env fallback + decryption_error flags
+    const SettingsResponseSchema = v.object({
+      success: v.literal(true),
+      data: v.record(
+        v.string(),
+        v.object({
+          value: v.string(),
+          source: v.picklist(["database", "env"]),
+          is_secret: v.boolean(),
+          decryption_error: v.optional(v.literal(true)),
+        }),
+      ),
+    });
+
+    const getRes = await adminApp.request(
+      "https://auth.internal/api/admin/settings",
+      {
+        headers: { Authorization: "Bearer test-master-key" },
+      },
+      env,
+    );
+    expect(getRes.status).toBe(200);
+    const settingsPayload = v.parse(SettingsResponseSchema, await getRes.json());
+    expect(settingsPayload.data.ALLOW_LOGINS).toEqual({
+      value: "false",
+      source: "database",
+      is_secret: false,
+    });
+    expect(settingsPayload.data.GOOGLE_CLIENT_SECRET).toEqual({
+      value: "********",
+      source: "env",
+      is_secret: true,
+      decryption_error: true,
+    });
+    expect(settingsPayload.data.RESEND_API_KEY).toEqual({
+      value: "",
+      source: "database",
+      is_secret: true,
+      decryption_error: true,
+    });
+
+    // Clearing/replacing broken secrets restores clean KV caching and clears decryption_error flags
+    const fixRes = await adminApp.request(
+      "https://auth.internal/api/admin/settings",
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: "Bearer test-master-key",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          GOOGLE_CLIENT_SECRET: null,
+          RESEND_API_KEY: "re_fresh_valid_key",
+        }),
+      },
+      env,
+    );
+    expect(fixRes.status).toBe(200);
+    expect(store.has("derbent_config_cache")).toBe(true);
+
+    const getAfterFixRes = await adminApp.request(
+      "https://auth.internal/api/admin/settings",
+      {
+        headers: { Authorization: "Bearer test-master-key" },
+      },
+      env,
+    );
+    expect(getAfterFixRes.status).toBe(200);
+    const fixedPayload = v.parse(SettingsResponseSchema, await getAfterFixRes.json());
+    expect(fixedPayload.data.GOOGLE_CLIENT_SECRET).toEqual({
+      value: "********",
+      source: "env",
+      is_secret: true,
+    });
+    expect(fixedPayload.data.RESEND_API_KEY).toEqual({
+      value: "********",
+      source: "database",
+      is_secret: true,
+    });
+
+    // A transient kv.put failure during buildAndCacheConfig also invalidates any older KV cache entry
+    const deleteCalls: string[] = [];
+    const flakyKv = {
+      get: async (key: string): Promise<string | null> => store.get(key) ?? null,
+      put: async (): Promise<void> => {
+        throw new Error("KV write unavailable");
+      },
+      delete: async (key: string): Promise<void> => {
+        deleteCalls.push(key);
+        store.delete(key);
+      },
+    } as unknown as KVNamespace;
+    const flakyRepo = new SettingsRepository(db, flakyKv);
+    await flakyRepo.buildAndCacheConfig("test-encryption-key");
+    expect(deleteCalls).toContain("derbent_config_cache");
+    expect(store.has("derbent_config_cache")).toBe(false);
   });
 });

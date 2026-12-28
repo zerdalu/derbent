@@ -25,7 +25,7 @@ Issues are ordered from **most severe (`P0`) to least severe (`P3`)**. When addr
 | :----- | :------------ | :----- | :----------------- | :----------------------------------------------------------------------------------------------------- |
 | AUD-01 | P0 — Critical | `[x]`  | Worker / RateLimit | Single `10 req/min` `AUTH_LIMITER` bucket shared by all auth routes including read-only `GET`s         |
 | AUD-02 | P0 — Critical | `[x]`  | Worker / Admin     | Global pre-auth lockout (20 failures) DoS'es `/api/admin/*` for valid keys + IP header spoofing        |
-| AUD-03 | P0 — Critical | `[ ]`  | Worker / Config    | Any secret decryption error freezes stale `derbent_config_cache` in KV for 30 days                     |
+| AUD-03 | P0 — Critical | `[x]`  | Worker / Config    | Any secret decryption error freezes stale `derbent_config_cache` in KV for 30 days                     |
 | AUD-04 | P0 — Critical | `[ ]`  | Worker / Security  | `/auth/*` and `/api/*` redirect blocker bypassed via absolute `BASE_URL` redirects                     |
 | AUD-05 | P0 — Critical | `[ ]`  | Worker / Auth      | Unauthenticated per-email lockout DoS (`>= 15` attempts) + 3 D1 round-trips on every valid login       |
 | AUD-06 | P1 — High     | `[ ]`  | Worker / Sessions  | Exact `User-Agent` pinning breaks on browser auto-updates, rejects empty UA, adds false alerts         |
@@ -140,7 +140,7 @@ A single Cloudflare Workers Rate Limit binding (`AUTH_LIMITER`, default `10` req
 
 ### AUD-03: Any single secret decryption error freezes stale `derbent_config_cache` in KV for up to 30 days
 
-- **Status:** `[ ] Open`
+- **Status:** `[x] Fixed` — Adopted Option A: added `SettingsRepository.loadDecryptedConfig(masterKey)` returning `{ config, failedSecretKeys }`; updated `buildAndCacheConfig` to call `invalidateCache()` whenever any secret fails decryption or `kv.put()` fails (preventing stale 30-day KV values from shadowing updates); updated `AdminSettingsService.getSettings()` to receive `DERBENT_ENCRYPTION_KEY`, mark `source: "database"` only for decrypted DB settings, and surface optional `decryption_error: true` on `SettingEntry`.
 - **Severity:** P0 — Critical
 - **Locations:**
   - `worker/repositories/settings.repository.ts:88-132` (`buildAndCacheConfig`, unused `invalidateCache`)

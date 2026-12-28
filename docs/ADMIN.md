@@ -186,6 +186,8 @@ Manage dynamic runtime overrides stored in D1 (`settings`) and cached in KV (`de
 }
 ```
 
+_Note: If an encrypted D1 secret row cannot be decrypted with the current `DERBENT_ENCRYPTION_KEY`, runtime invalidates `derbent_config_cache` in KV and falls back to static `env` (if configured). The entry includes `"decryption_error": true` (with `"source": "env"` if an env fallback is active, or `"value": "", "source": "database"` if none is set) so operators can re-save or clear it._
+
 #### 3.3 Update Settings
 
 - **Route:** `PATCH /api/admin/settings`
@@ -195,7 +197,7 @@ Manage dynamic runtime overrides stored in D1 (`settings`) and cached in KV (`de
   - Requires `USE_DYNAMIC_CONFIG="true"` and `DERBENT_ENCRYPTION_KEY`.
   - Sending `"********"` for a secret key leaves the existing secret unchanged.
   - Sending `""` or `null` deletes the D1 override so Derbent falls back to static Worker bindings.
-  - Applies all changes in a single `db.batch()` transaction and refreshes the encrypted KV cache.
+  - Applies all changes in a single `db.batch()` transaction and refreshes (or invalidates, if any secret fails decryption or KV write fails) the encrypted KV cache.
 - **Response `200 OK`:** `ApiResponse<{ updated: true }>`
 
 ---

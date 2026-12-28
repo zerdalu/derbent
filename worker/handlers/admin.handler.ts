@@ -19,7 +19,9 @@ export class AdminHandler {
   static async getSettings(c: Context<HonoEnv>): Promise<Response> {
     try {
       const useDynamicConfig = c.env.USE_DYNAMIC_CONFIG === "true";
-      const enrichedConfig = await c.get("adminService").getSettings(c.get("config"), useDynamicConfig);
+      const enrichedConfig = await c
+        .get("adminService")
+        .getSettings(c.get("config"), useDynamicConfig, c.env.DERBENT_ENCRYPTION_KEY);
       const response: ApiResponse<AdminSettingsMap> = {
         success: true,
         data: enrichedConfig,

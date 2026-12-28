@@ -8,6 +8,11 @@ export type SettingMutation =
   | { readonly type: "upsert"; readonly key: string; readonly value: string; readonly isSecret: boolean }
   | { readonly type: "delete"; readonly key: string };
 
+export interface LoadedDynamicConfig {
+  readonly config: Record<string, string>;
+  readonly failedSecretKeys: readonly string[];
+}
+
 export class SettingsRepository {
   private readonly cacheKey = "derbent_config_cache";
   private readonly db: D1Database;
@@ -86,10 +91,10 @@ export class SettingsRepository {
     }
   }
 
-  async buildAndCacheConfig(masterKey: string): Promise<Record<string, string>> {
+  async loadDecryptedConfig(masterKey: string): Promise<LoadedDynamicConfig> {
     const records = await this.getAll();
     const configMap: Record<string, string> = {};
-    let hadDecryptionError = false;
+    const failedSecretKeys: string[] = [];
 
     for (const record of records) {
       if (record.value === null) {
@@ -100,7 +105,7 @@ export class SettingsRepository {
         try {
           configMap[record.key] = await decryptSecret(record.value, masterKey, record.key);
         } catch (error: unknown) {
-          hadDecryptionError = true;
+          failedSecretKeys.push(record.key);
           if (error instanceof Error) {
             console.error(`[SettingsRepo] Failed to decrypt secret setting '${record.key}':`, error.message);
           }
@@ -110,8 +115,21 @@ export class SettingsRepository {
       }
     }
 
-    if (hadDecryptionError) {
-      console.warn("[SettingsRepo] Skipping KV config cache write due to secret decryption error.");
+    return { config: configMap, failedSecretKeys };
+  }
+
+  async buildAndCacheConfig(masterKey: string): Promise<Record<string, string>> {
+    const { config: configMap, failedSecretKeys } = await this.loadDecryptedConfig(masterKey);
+
+    if (failedSecretKeys.length > 0) {
+      console.warn("[SettingsRepo] Invalidating KV config cache due to secret decryption error.");
+      try {
+        await this.invalidateCache();
+      } catch (error: unknown) {
+        if (error instanceof Error) {
+          console.error("[SettingsRepo] Failed to invalidate stale config cache:", error.message);
+        }
+      }
       return configMap;
     }
 
@@ -121,6 +139,13 @@ export class SettingsRepository {
     } catch (error: unknown) {
       if (error instanceof Error) {
         console.error("[SettingsRepo] Failed to encrypt and cache config:", error.message);
+      }
+      try {
+        await this.invalidateCache();
+      } catch (invalidateError: unknown) {
+        if (invalidateError instanceof Error) {
+          console.error("[SettingsRepo] Failed to invalidate config cache after write error:", invalidateError.message);
+        }
       }
     }
 

@@ -55,8 +55,8 @@ export class AdminService {
     );
   }
 
-  getSettings(effectiveConfig: DerbentConfig, useDynamicConfig = true): Promise<AdminSettingsMap> {
-    return this.settingsService.getSettings(effectiveConfig, useDynamicConfig);
+  getSettings(effectiveConfig: DerbentConfig, useDynamicConfig = true, masterKey?: string): Promise<AdminSettingsMap> {
+    return this.settingsService.getSettings(effectiveConfig, useDynamicConfig, masterKey);
   }
 
   updateSettings(updates: AdminUpdateSettingsInput, masterKey: string, actor?: AdminActorContext): Promise<void> {
