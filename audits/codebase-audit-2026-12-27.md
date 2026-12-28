@@ -27,7 +27,7 @@ Issues are ordered from **most severe (`P0`) to least severe (`P3`)**. When addr
 | AUD-02 | P0 — Critical | `[x]`  | Worker / Admin     | Global pre-auth lockout (20 failures) DoS'es `/api/admin/*` for valid keys + IP header spoofing        |
 | AUD-03 | P0 — Critical | `[x]`  | Worker / Config    | Any secret decryption error freezes stale `derbent_config_cache` in KV for 30 days                     |
 | AUD-04 | P0 — Critical | `[x]`  | Worker / Security  | `/auth/*` and `/api/*` redirect blocker bypassed via absolute `BASE_URL` redirects                     |
-| AUD-05 | P0 — Critical | `[ ]`  | Worker / Auth      | Unauthenticated per-email lockout DoS (`>= 15` attempts) + 3 D1 round-trips on every valid login       |
+| AUD-05 | P0 — Critical | `[x]`  | Worker / Auth      | Unauthenticated per-email lockout DoS (`>= 15` attempts) + 3 D1 round-trips on every valid login       |
 | AUD-06 | P1 — High     | `[ ]`  | Worker / Sessions  | Exact `User-Agent` pinning breaks on browser auto-updates, rejects empty UA, adds false alerts         |
 | AUD-07 | P1 — High     | `[ ]`  | Worker / Sync      | Stale `is_locked` / `token_version` races overwrite KV `-1` tombstones + non-atomic 2FA disable        |
 | AUD-08 | P1 — High     | `[ ]`  | Worker / Auth      | Lockouts revoke sessions and say "Please sign in again" while keeping counters that block users        |
@@ -221,7 +221,7 @@ A single Cloudflare Workers Rate Limit binding (`AUTH_LIMITER`, default `10` req
 
 ### AUD-05: Unauthenticated per-email hard lockout DoS + 3 D1 round-trips on every valid login
 
-- **Status:** `[ ] Open`
+- **Status:** `[x] Fixed` — Adopted Option 1B + 2A: kept cross-IP per-email rate limiting and raised `MAX_EMAIL_LOGIN_ATTEMPTS` from `15` to `30`; moved `incrementAttempts()` to execute only on failed credentials so clean valid logins perform 0 D1 writes to `auth_counters`; switched login success cleanup to `clearIpAttempts()` (only when `ipAttempts > 0`) so legitimate logins never reset an attacker's distributed email counter (while `resetPassword` still clears both via `clearAttempts`); removed unused `getAttempts`/`getEmailAttempts`/`readActiveCount` from `LoginAttemptRepository`.
 - **Severity:** P0 — Critical
 - **Locations:**
   - `worker/services/auth.service.ts:29-30`, `151-225` (`MAX_IP_LOGIN_ATTEMPTS = 5`, `MAX_EMAIL_LOGIN_ATTEMPTS = 15`, `login()`)

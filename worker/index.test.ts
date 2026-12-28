@@ -156,6 +156,7 @@ interface MockDbOptions {
   readonly settings?: readonly SettingRecord[];
   readonly auditLogsOut?: AuditEntry[];
   readonly onAppsSelect?: () => void;
+  readonly onAuthCounterWrite?: () => void;
 }
 
 interface InternalMockStatement {
@@ -204,6 +205,7 @@ function createMockDb(options: MockDbOptions = {}): D1Database {
       }
 
       if (normalizedSql.startsWith("INSERT INTO auth_counters")) {
+        options.onAuthCounterWrite?.();
         const key = asString(boundArgs[0]);
         const expiresAt = Number(boundArgs[1] ?? 0);
         const now = Number(boundArgs[2] ?? 0);
@@ -508,6 +510,7 @@ function createMockDb(options: MockDbOptions = {}): D1Database {
       }
 
       if (normalizedSql.startsWith("DELETE FROM auth_counters WHERE key IN (?, ?)")) {
+        options.onAuthCounterWrite?.();
         const key1 = asString(boundArgs[0]);
         const key2 = asString(boundArgs[1]);
         const deleted = Number(counters.delete(key1)) + Number(counters.delete(key2));
@@ -515,6 +518,7 @@ function createMockDb(options: MockDbOptions = {}): D1Database {
       }
 
       if (normalizedSql.startsWith("DELETE FROM auth_counters WHERE key = ?")) {
+        options.onAuthCounterWrite?.();
         const key = asString(boundArgs[0]);
         return { success: true, meta: { changes: Number(counters.delete(key)) } };
       }
@@ -1480,6 +1484,7 @@ describe("security audit remediations", () => {
     expect(normalizeRateLimitIp("::ffff:203.0.113.42")).toBe("203.0.113.42");
 
     const seenLimiterKeys: string[] = [];
+    let authCounterWrites = 0;
     const phash = await hashPassword("real-password-123", 100000);
     const user: UserRecord = {
       id: "user-bruteforce",
@@ -1496,7 +1501,12 @@ describe("security audit remediations", () => {
     };
 
     const env = createTestEnv({
-      DB: createMockDb({ users: [user] }),
+      DB: createMockDb({
+        users: [user],
+        onAuthCounterWrite: () => {
+          authCounterWrites += 1;
+        },
+      }),
       AUTH_LIMITER: {
         limit: async ({ key }: { readonly key: string }): Promise<{ readonly success: boolean }> => {
           seenLimiterKeys.push(key);
@@ -1504,6 +1514,30 @@ describe("security audit remediations", () => {
         },
       } as unknown as RateLimit,
     });
+
+    // Clean valid login performs 0 D1 writes to auth_counters
+    const cleanLoginRes = await app.request(
+      "http://localhost:7777/api/auth/login",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "http://localhost:7777",
+          "Sec-Fetch-Site": "same-origin",
+          "User-Agent": "Legit-Agent",
+          "cf-connecting-ip": "203.0.113.1",
+        },
+        body: JSON.stringify({
+          email: "target@example.com",
+          password: "real-password-123",
+          redirect: "/",
+        }),
+      },
+      env,
+    );
+    expect(cleanLoginRes.status).toBe(200);
+    expect(authCounterWrites).toBe(0);
+    seenLimiterKeys.length = 0;
 
     // Two rotating IPv6 addresses in the same /64 produce the same bucket-prefixed rate-limit key
     await app.request(
@@ -1518,8 +1552,9 @@ describe("security audit remediations", () => {
     );
     expect(seenLimiterKeys).toEqual(["oauth:2001:0db8:0001:0002::/64", "oauth:2001:0db8:0001:0002::/64"]);
 
-    // 15 failed login attempts from 15 distinct IPv4 addresses trip the per-email lockout on attempt 16
-    for (let i = 1; i <= 15; i++) {
+    // 10 failed login attempts from distinct IPv4 addresses, then a valid login from a clean IP
+    // must NOT reset the global per-email failure counter
+    for (let i = 1; i <= 10; i++) {
       const res = await app.request(
         "http://localhost:7777/api/auth/login",
         {
@@ -1542,8 +1577,53 @@ describe("security audit remediations", () => {
       expect(res.status).toBe(401);
     }
 
-    // 16th attempt from a brand-new IP MUST be rejected with 429 (no free guess per new IP)
-    const sixteenthRes = await app.request(
+    const midLegitRes = await app.request(
+      "http://localhost:7777/api/auth/login",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "http://localhost:7777",
+          "Sec-Fetch-Site": "same-origin",
+          "User-Agent": "Legit-Agent",
+          "cf-connecting-ip": "203.0.113.2",
+        },
+        body: JSON.stringify({
+          email: "target@example.com",
+          password: "real-password-123",
+          redirect: "/",
+        }),
+      },
+      env,
+    );
+    expect(midLegitRes.status).toBe(200);
+
+    // 20 more failed attempts from distinct IPs reach 30 total and trip the per-email lockout on attempt 31
+    for (let i = 11; i <= 30; i++) {
+      const res = await app.request(
+        "http://localhost:7777/api/auth/login",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "http://localhost:7777",
+            "Sec-Fetch-Site": "same-origin",
+            "User-Agent": "Bot-Agent",
+            "cf-connecting-ip": `198.51.100.${i}`,
+          },
+          body: JSON.stringify({
+            email: "target@example.com",
+            password: "wrong-password-123",
+            redirect: "/",
+          }),
+        },
+        env,
+      );
+      expect(res.status).toBe(401);
+    }
+
+    // 31st attempt from a brand-new IP MUST be rejected with 429 (no free guess per new IP)
+    const thirtyFirstRes = await app.request(
       "http://localhost:7777/api/auth/login",
       {
         method: "POST",
@@ -1562,7 +1642,7 @@ describe("security audit remediations", () => {
       },
       env,
     );
-    expect(sixteenthRes.status).toBe(429);
+    expect(thirtyFirstRes.status).toBe(429);
   });
 
   it("prefixes host-only cookies with __Host- in production, stores OAuth state server-side, and sends Cache-Control: no-store", async (): Promise<void> => {

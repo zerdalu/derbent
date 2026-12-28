@@ -23,15 +23,6 @@ export class LoginAttemptRepository {
     return `login_attempt_email:${normalizedEmail}`;
   }
 
-  private async readActiveCount(key: string, now: number): Promise<number> {
-    const row = await this.db
-      .prepare("SELECT count FROM auth_counters WHERE key = ? AND expires_at > ?")
-      .bind(key, now)
-      .first<{ count: number }>();
-
-    return row && Number.isSafeInteger(row.count) && row.count > 0 ? row.count : 0;
-  }
-
   private prepareIncrementKey(key: string, now: number, expiresAt: number): D1PreparedStatement {
     return this.db
       .prepare(
@@ -43,14 +34,6 @@ export class LoginAttemptRepository {
          RETURNING count`,
       )
       .bind(key, expiresAt, now, now);
-  }
-
-  async getAttempts(email: string, ip: string): Promise<number> {
-    return this.readActiveCount(this.getKey(email, ip), Date.now());
-  }
-
-  async getEmailAttempts(email: string): Promise<number> {
-    return this.readActiveCount(this.getEmailKey(email), Date.now());
   }
 
   async getAttemptCounts(email: string, ip: string): Promise<LoginAttemptCounts> {

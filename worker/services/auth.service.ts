@@ -27,7 +27,7 @@ import { generateUUIDv7 } from "@worker/utils/uuid";
 export type { VerifySessionOptions };
 
 const MAX_IP_LOGIN_ATTEMPTS = 5;
-const MAX_EMAIL_LOGIN_ATTEMPTS = 15;
+const MAX_EMAIL_LOGIN_ATTEMPTS = 30;
 
 function isUniqueConstraintError(error: unknown): boolean {
   return error instanceof Error && /unique constraint/i.test(error.message);
@@ -166,19 +166,12 @@ export class AuthService {
       throw new AppError("Too many failed login attempts for this account. Please try again in 15 minutes.", 429);
     }
 
-    // Reserve attempt counter prior to PBKDF2 verification to prevent concurrent burst bypass
-    const reservedCounts = await this.loginAttemptRepo.incrementAttempts(normalizedEmail, ip);
-    if (reservedCounts.ipAttempts > MAX_IP_LOGIN_ATTEMPTS) {
-      throw new AppError("Too many failed login attempts from this network. Please try again in 15 minutes.", 429);
-    }
-    if (reservedCounts.emailAttempts > MAX_EMAIL_LOGIN_ATTEMPTS) {
-      throw new AppError("Too many failed login attempts for this account. Please try again in 15 minutes.", 429);
-    }
-
     const user = await this.userRepo.findByEmail(normalizedEmail);
     const isPasswordVerified = await this.passwordService.verifyPasswordSafe(password, user);
 
     if (!user || !isPasswordVerified) {
+      const updatedCounts = await this.loginAttemptRepo.incrementAttempts(normalizedEmail, ip);
+
       await this.auditLogRepo.log({
         action: "login_failed",
         email: normalizedEmail,
@@ -188,15 +181,15 @@ export class AuthService {
       });
 
       if (
-        reservedCounts.ipAttempts === MAX_IP_LOGIN_ATTEMPTS ||
-        reservedCounts.emailAttempts === MAX_EMAIL_LOGIN_ATTEMPTS
+        updatedCounts.ipAttempts === MAX_IP_LOGIN_ATTEMPTS ||
+        updatedCounts.emailAttempts === MAX_EMAIL_LOGIN_ATTEMPTS
       ) {
         await this.auditLogRepo.log({
           action: "login_locked_out",
           email: normalizedEmail,
           ip,
           userAgent,
-          details: { attempts: reservedCounts.ipAttempts, emailAttempts: reservedCounts.emailAttempts },
+          details: { attempts: updatedCounts.ipAttempts, emailAttempts: updatedCounts.emailAttempts },
         });
       }
 
@@ -215,7 +208,9 @@ export class AuthService {
       throw new AppError("This account has been locked. Please contact support.", 403);
     }
 
-    await this.loginAttemptRepo.clearAttempts(normalizedEmail, ip);
+    if (ipAttempts > 0) {
+      await this.loginAttemptRepo.clearIpAttempts(normalizedEmail, ip);
+    }
 
     if (user.email_verified === 0) {
       throw new AppError(
