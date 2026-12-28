@@ -551,31 +551,6 @@ export class TokenRepository {
     await this.clearCounter(`pwd_change_attempts:${userId}`);
   }
 
-  async getAdminAuthFailureCounts(rawIp: string): Promise<AdminAuthFailureCounts> {
-    const now = Date.now();
-    const ipKey = `admin_auth_fail:ip:${normalizeRateLimitIp(rawIp, "service-binding")}`;
-    const globalKey = "admin_auth_fail:global";
-
-    const { results } = await this.db
-      .prepare("SELECT key, count FROM auth_counters WHERE key IN (?, ?) AND expires_at > ?")
-      .bind(ipKey, globalKey, now)
-      .all<{ key: string; count: number }>();
-
-    let ipFailures = 0;
-    let globalFailures = 0;
-
-    for (const row of results || []) {
-      const safeCount = Number.isSafeInteger(row.count) && row.count > 0 ? row.count : 0;
-      if (row.key === ipKey) {
-        ipFailures = safeCount;
-      } else if (row.key === globalKey) {
-        globalFailures = safeCount;
-      }
-    }
-
-    return { ipFailures, globalFailures };
-  }
-
   async incrementAdminAuthFailures(rawIp: string, ttlSeconds = 300): Promise<AdminAuthFailureCounts> {
     const now = Date.now();
     const expiresAt = now + ttlSeconds * 1000;

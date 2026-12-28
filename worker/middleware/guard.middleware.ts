@@ -3,7 +3,7 @@ import { AuditLogRepository } from "@worker/repositories/audit-log.repository";
 import type { HonoEnv } from "@worker/types/hono-env";
 import { constantTimeEqual } from "@worker/utils/crypto";
 import { normalizeRateLimitIp } from "@worker/utils/ip";
-import { getAdminActorInfo, resolveTargetApp } from "@worker/utils/runtime";
+import { resolveTargetApp } from "@worker/utils/runtime";
 import type { Context, MiddlewareHandler } from "hono";
 
 const MAX_ADMIN_AUTH_IP_FAILURES = 5;
@@ -92,7 +92,7 @@ export const rateLimit = (bucket: RateLimitBucket, options: RateLimitOptions = {
 
 export const adminAuth = (): MiddlewareHandler<HonoEnv> => {
   return async (c, next) => {
-    const secret = c.env.DERBENT_API_KEY;
+    const secret = c.env.DERBENT_API_KEY?.trim();
 
     if (!secret) {
       c.get("logger").error("[ADMIN API] Missing DERBENT_API_KEY in environment variables.");
@@ -106,17 +106,39 @@ export const adminAuth = (): MiddlewareHandler<HonoEnv> => {
       return c.json(errorResponse, 500);
     }
 
-    const actor = getAdminActorInfo(c);
-    const tokenRepo = c.get("tokenRepo");
+    // Verify the 256-bit Bearer secret first so valid callers never pay a D1 read
+    // and cannot be DoS'ed by failed attempts or mid-rotation mismatches.
+    const authHeader = c.req.header("Authorization");
+    const isAuthorized = Boolean(authHeader) && (await constantTimeEqual(authHeader ?? "", `Bearer ${secret}`));
 
-    // Check failure counters BEFORE evaluating the secret so brute-force attempts are blocked
-    // even if a guess is correct, and enforce a global cap immune to spoofed x-admin-client-ip headers.
-    const priorFailures = await tokenRepo.getAdminAuthFailureCounts(actor.ip);
-    if (
-      priorFailures.ipFailures >= MAX_ADMIN_AUTH_IP_FAILURES ||
-      priorFailures.globalFailures >= MAX_ADMIN_AUTH_GLOBAL_FAILURES
-    ) {
-      c.get("logger").warn(`[ADMIN API] Pre-auth failure limit active for caller: ${actor.ip}`);
+    if (isAuthorized) {
+      await next();
+      return;
+    }
+
+    // Never trust x-admin-client-ip or x-admin-user-agent before authentication succeeds.
+    const sourceIp = c.req.header("cf-connecting-ip")?.trim() || "service-binding";
+    const sourceUa = c.req.header("user-agent")?.trim() || "service-binding";
+    const tokenRepo = c.get("tokenRepo");
+    const counts = await tokenRepo.incrementAdminAuthFailures(sourceIp, ADMIN_AUTH_FAILURE_WINDOW_SECONDS);
+
+    if (counts.ipFailures <= MAX_ADMIN_AUTH_IP_FAILURES && counts.globalFailures <= MAX_ADMIN_AUTH_GLOBAL_FAILURES) {
+      const auditLogRepo = new AuditLogRepository(c.env.DB);
+      await auditLogRepo.log({
+        action: "admin_auth_failed",
+        ip: sourceIp,
+        userAgent: sourceUa,
+        details: {
+          method: c.req.method,
+          path: c.req.path,
+          ipFailures: counts.ipFailures,
+          globalFailures: counts.globalFailures,
+        },
+      });
+    }
+
+    if (counts.ipFailures >= MAX_ADMIN_AUTH_IP_FAILURES || counts.globalFailures >= MAX_ADMIN_AUTH_GLOBAL_FAILURES) {
+      c.get("logger").warn(`[ADMIN API] Failed auth rate limit exceeded for caller: ${sourceIp}`);
       const rateLimited: ApiResponse<never> = {
         success: false,
         error: {
@@ -124,52 +146,18 @@ export const adminAuth = (): MiddlewareHandler<HonoEnv> => {
           message: "Too many failed authentication attempts. Please wait a few minutes and try again.",
         },
       };
-      return c.json(rateLimited, 429);
+      return c.json(rateLimited, 429, {
+        "Retry-After": String(ADMIN_AUTH_FAILURE_WINDOW_SECONDS),
+      });
     }
 
-    const authHeader = c.req.header("Authorization");
-    const isAuthorized = Boolean(authHeader) && (await constantTimeEqual(authHeader ?? "", `Bearer ${secret}`));
-
-    if (!isAuthorized) {
-      const counts = await tokenRepo.incrementAdminAuthFailures(actor.ip, ADMIN_AUTH_FAILURE_WINDOW_SECONDS);
-
-      if (counts.ipFailures <= MAX_ADMIN_AUTH_IP_FAILURES && counts.globalFailures <= MAX_ADMIN_AUTH_GLOBAL_FAILURES) {
-        const auditLogRepo = new AuditLogRepository(c.env.DB);
-        await auditLogRepo.log({
-          action: "admin_auth_failed",
-          ip: actor.ip,
-          userAgent: actor.userAgent,
-          details: {
-            method: c.req.method,
-            path: c.req.path,
-            ipFailures: counts.ipFailures,
-            globalFailures: counts.globalFailures,
-          },
-        });
-      }
-
-      if (counts.ipFailures >= MAX_ADMIN_AUTH_IP_FAILURES || counts.globalFailures >= MAX_ADMIN_AUTH_GLOBAL_FAILURES) {
-        c.get("logger").warn(`[ADMIN API] Failed auth rate limit exceeded for caller: ${actor.ip}`);
-        const rateLimited: ApiResponse<never> = {
-          success: false,
-          error: {
-            code: "TOO_MANY_REQUESTS",
-            message: "Too many failed authentication attempts. Please wait a few minutes and try again.",
-          },
-        };
-        return c.json(rateLimited, 429);
-      }
-
-      const unauthorized: ApiResponse<never> = {
-        success: false,
-        error: {
-          code: "UNAUTHORIZED",
-          message: "Unauthorized",
-        },
-      };
-      return c.json(unauthorized, 401);
-    }
-
-    await next();
+    const unauthorized: ApiResponse<never> = {
+      success: false,
+      error: {
+        code: "UNAUTHORIZED",
+        message: "Unauthorized",
+      },
+    };
+    return c.json(unauthorized, 401);
   };
 };

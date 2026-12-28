@@ -24,7 +24,7 @@ Issues are ordered from **most severe (`P0`) to least severe (`P3`)**. When addr
 | ID     | Severity      | Status | Area               | Summary                                                                                                |
 | :----- | :------------ | :----- | :----------------- | :----------------------------------------------------------------------------------------------------- |
 | AUD-01 | P0 — Critical | `[x]`  | Worker / RateLimit | Single `10 req/min` `AUTH_LIMITER` bucket shared by all auth routes including read-only `GET`s         |
-| AUD-02 | P0 — Critical | `[ ]`  | Worker / Admin     | Global pre-auth lockout (20 failures) DoS'es `/api/admin/*` for valid keys + IP header spoofing        |
+| AUD-02 | P0 — Critical | `[x]`  | Worker / Admin     | Global pre-auth lockout (20 failures) DoS'es `/api/admin/*` for valid keys + IP header spoofing        |
 | AUD-03 | P0 — Critical | `[ ]`  | Worker / Config    | Any secret decryption error freezes stale `derbent_config_cache` in KV for 30 days                     |
 | AUD-04 | P0 — Critical | `[ ]`  | Worker / Security  | `/auth/*` and `/api/*` redirect blocker bypassed via absolute `BASE_URL` redirects                     |
 | AUD-05 | P0 — Critical | `[ ]`  | Worker / Auth      | Unauthenticated per-email lockout DoS (`>= 15` attempts) + 3 D1 round-trips on every valid login       |
@@ -102,7 +102,7 @@ A single Cloudflare Workers Rate Limit binding (`AUTH_LIMITER`, default `10` req
 
 ### AUD-02: Global pre-auth lockout in `adminAuth` causes full Admin API DoS + `x-admin-client-ip` header spoofing
 
-- **Status:** `[ ] Open`
+- **Status:** `[x] Fixed` — Adopted Option A: `adminAuth()` now verifies `Authorization: Bearer <DERBENT_API_KEY>` in constant time first (0 D1 reads for valid callers, immune to mid-rotation / bad-caller DoS), ignores untrusted `x-admin-client-ip` / `x-admin-user-agent` on failed attempts (using `cf-connecting-ip` / `user-agent` or `"service-binding"`), caps `admin_auth_failed` audit logs, returns `429` with `Retry-After: 300` only to repeated invalid attempts, and removed unused `TokenRepository.getAdminAuthFailureCounts`.
 - **Severity:** P0 — Critical
 - **Locations:**
   - `worker/middleware/guard.middleware.ts:9-11`, `33-116` (`adminAuth`)

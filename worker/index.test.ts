@@ -1570,68 +1570,90 @@ describe("security audit remediations", () => {
     expect(tokenMatch?.[1]).toMatch(/^[0-9a-f-]{36}$/i);
   });
 
-  it("blocks admin brute-force BEFORE checking DERBENT_API_KEY and enforces a global cap against spoofed IP headers", async (): Promise<void> => {
+  it("verifies DERBENT_API_KEY before failure counters, ignores spoofed x-admin-* headers before auth, and throttles only invalid attempts", async (): Promise<void> => {
+    const auditLogs: AuditEntry[] = [];
     const env = createTestEnv({
       APP_ENV: "production",
       BASE_URL: "https://derbent.example.com",
       COOKIE_DOMAIN: ".example.com",
+      DB: createMockDb({ auditLogsOut: auditLogs }),
     });
 
-    // 5 failed attempts from one IP trigger IP lockout
-    for (let i = 0; i < 5; i++) {
+    // 5 failed attempts with spoofed x-admin-* headers are bucketed by transport source ("service-binding")
+    // and never record the untrusted x-admin-* headers in audit_logs.
+    for (let i = 0; i < 6; i++) {
       const res = await adminApp.request(
         "https://auth.internal/api/admin/apps",
         {
           headers: {
             Authorization: "Bearer wrong-key",
-            "x-admin-client-ip": "198.51.100.10",
+            "User-Agent": "Probe-Agent/1.0",
+            "x-admin-client-ip": `198.51.100.${i + 10}`,
+            "x-admin-user-agent": "Spoofed-Admin-UA",
           },
         },
         env,
       );
-      expect(res.status).toBe(i === 4 ? 429 : 401);
+      expect(res.status).toBe(i >= 4 ? 429 : 401);
+      if (i >= 4) {
+        expect(res.headers.get("retry-after")).toBe("300");
+      }
     }
 
-    // Even with the CORRECT Bearer key, the locked-out IP is rejected with 429 before secret verification
-    const lockedValidAttempt = await adminApp.request(
+    // Audit log writes are capped at MAX_ADMIN_AUTH_IP_FAILURES (5) and never reflect spoofed headers
+    const bindingFailures = auditLogs.filter((entry) => entry.action === "admin_auth_failed");
+    expect(bindingFailures).toHaveLength(5);
+    for (const entry of bindingFailures) {
+      expect(entry.ip).toBe("service-binding");
+      expect(entry.userAgent).toBe("Probe-Agent/1.0");
+    }
+
+    // Even after hitting the IP failure cap, a legitimate caller with the valid Bearer key still succeeds (no self-DoS)
+    const validAfterIpCap = await adminApp.request(
       "https://auth.internal/api/admin/apps",
       {
         headers: {
           Authorization: "Bearer test-master-key",
-          "x-admin-client-ip": "198.51.100.10",
         },
       },
       env,
     );
-    expect(lockedValidAttempt.status).toBe(429);
+    expect(validAfterIpCap.status).toBe(200);
 
-    // 15 more failures from distinct spoofed x-admin-client-ip values hit the global cap (20 total)
-    for (let i = 0; i < 15; i++) {
+    // 14 more failures from distinct cf-connecting-ip addresses hit the global cap (6 + 14 = 20 total)
+    // and record cf-connecting-ip rather than any spoofed x-admin-client-ip
+    for (let i = 0; i < 14; i++) {
       const res = await adminApp.request(
         "https://auth.internal/api/admin/apps",
         {
           headers: {
             Authorization: "Bearer wrong-key",
-            "x-admin-client-ip": `198.51.101.${i + 1}`,
+            "cf-connecting-ip": `198.51.101.${i + 1}`,
+            "x-admin-client-ip": "203.0.113.250",
           },
         },
         env,
       );
-      expect(res.status).toBe(i === 14 ? 429 : 401);
+      expect(res.status).toBe(i === 13 ? 429 : 401);
+      if (i === 13) {
+        expect(res.headers.get("retry-after")).toBe("300");
+      }
     }
+    expect(auditLogs.some((entry) => entry.ip === "203.0.113.250")).toBe(false);
+    expect(auditLogs.some((entry) => entry.ip === "198.51.101.1")).toBe(true);
 
-    // Brand-new spoofed IP with the CORRECT key is still blocked by the global pre-auth cap
-    const globalLockedAttempt = await adminApp.request(
+    // Valid Bearer key MUST still succeed even when global invalid-attempt throttling is active
+    const validAfterGlobalCap = await adminApp.request(
       "https://auth.internal/api/admin/apps",
       {
         headers: {
           Authorization: "Bearer test-master-key",
-          "x-admin-client-ip": "203.0.113.99",
+          "cf-connecting-ip": "203.0.113.99",
         },
       },
       env,
     );
-    expect(globalLockedAttempt.status).toBe(429);
+    expect(validAfterGlobalCap.status).toBe(200);
   });
 
   it("enforces is_locked and brute-force lockout on changePassword and preserves locked KV tombstones", async (): Promise<void> => {

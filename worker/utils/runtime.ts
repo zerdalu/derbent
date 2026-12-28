@@ -159,6 +159,10 @@ export function getClientInfo(c: Context<HonoEnv>): { readonly ip: string; reado
   };
 }
 
+/**
+ * Resolves admin operator attribution headers forwarded by a trusted Admin Dashboard Worker.
+ * Must only be called after `adminAuth()` has verified the Bearer secret.
+ */
 export function getAdminActorInfo(c: Context<HonoEnv>): AdminActorContext {
   return {
     ip: c.req.header("x-admin-client-ip")?.trim() || c.req.header("cf-connecting-ip")?.trim() || "service-binding",
